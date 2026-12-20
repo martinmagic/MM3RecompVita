@@ -26,3 +26,6 @@ build-legacy/
 
 # Recompiler output is never committed; builds generate it in the build tree.
 /generated/
+build-vita/
+build-vita-host/
+.idea/

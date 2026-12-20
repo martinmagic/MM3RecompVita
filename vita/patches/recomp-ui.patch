@@ -1,0 +1,85 @@
+diff --git a/recomp_ui.cmake b/recomp_ui.cmake
+index 24ea08c..5ccdafd 100644
+--- a/recomp_ui.cmake
++++ b/recomp_ui.cmake
+@@ -436,6 +436,43 @@ function(recomp_target_runtime_ui_sdlrenderer2 TGT)
+     set_property(TARGET ${TGT} PROPERTY RECOMP_UI_SDLRENDERER2_ADDED TRUE)
+ endfunction()
+ 
++# recomp_target_runtime_ui_vita(<host_target>)
++#
++# In-game runtime menu + Dear ImGui over SDL_Renderer2 for PlayStation Vita,
++# without the desktop OpenGL pre-boot launcher or desktop file dialogs.
++function(recomp_target_runtime_ui_vita TGT)
++    if(NOT TARGET ${TGT})
++        message(FATAL_ERROR "recomp_target_runtime_ui_vita(${TGT}): target does not exist")
++    endif()
++    set_target_properties(${TGT} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
++    target_sources(${TGT} PRIVATE
++        ${RUI_SRC}/common/recomp_runtime_ui.c
++        ${RUI_SRC}/common/recomp_runtime_settings.c
++        ${RUI_SRC}/common/recomp_frame_blend.c
++        ${RUI_SRC}/common/recomp_flash_guard.c
++        ${RUI_SRC}/common/launcher_theme_overrides.c
++        ${RUI_SRC}/common/backends/imgui/runtime_ui_imgui.cpp
++        ${RUI_IMGUI}/imgui.cpp
++        ${RUI_IMGUI}/imgui_draw.cpp
++        ${RUI_IMGUI}/imgui_tables.cpp
++        ${RUI_IMGUI}/imgui_widgets.cpp
++        ${RUI_IMGUI}/backends/imgui_impl_sdl2.cpp
++        ${RUI_IMGUI}/backends/imgui_impl_sdlrenderer2.cpp
++    )
++    target_include_directories(${TGT} PRIVATE
++        ${RUI_SRC}
++        ${RUI_SRC}/common
++        ${RUI_IMGUI}
++        ${RUI_IMGUI}/backends
++    )
++    target_compile_definitions(${TGT} PRIVATE
++        RECOMP_UI_ENABLE_MODS=$<BOOL:${RECOMP_UI_ENABLE_MODS}>
++        SDL_MAIN_HANDLED
++        IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS
++    )
++    set_property(TARGET ${TGT} PROPERTY RECOMP_UI_SDLRENDERER2_ADDED TRUE)
++endfunction()
++
+ # recomp_stage_launcher_assets(<exe_target> CONSOLE <console-id>
+ #                              [BOXART <path>] [BOXART_NAME <name>])
+ #
+diff --git a/src/common/backends/imgui/runtime_ui_imgui.cpp b/src/common/backends/imgui/runtime_ui_imgui.cpp
+index d1b9c05..62404c7 100644
+--- a/src/common/backends/imgui/runtime_ui_imgui.cpp
++++ b/src/common/backends/imgui/runtime_ui_imgui.cpp
+@@ -24,6 +24,16 @@ ImU32 u32(const LngColor &c, float alpha = 1.0f) {
+ void value_text(RecompRuntimeUi *ui, const RecompRuntimeUiItem *item,
+                 char *out, size_t out_size) {
+     if (item->type == RECOMP_RUNTIME_UI_ACTION) {
++#ifdef __vita__
++        if (item->key && std::strcmp(item->key, "cyc.play_online") == 0) {
++            std::snprintf(out, out_size, "OFFLINE");
++            return;
++        }
++        if (item->key && (std::strncmp(item->key, "cyc.vita.bind.", 14) == 0)) {
++            std::snprintf(out, out_size, "REMAP");
++            return;
++        }
++#endif
+         std::snprintf(out, out_size, "OPEN");
+         return;
+     }
+@@ -455,9 +465,15 @@ extern "C" void recomp_runtime_ui_render_imgui(RecompRuntimeUi *ui) {
+         if (touch_friendly) {
+             std::snprintf(hint, sizeof hint, "Tap a section or setting");
+         } else {
++#ifdef __vita__
++            std::snprintf(hint, sizeof hint, "%s  Select    %s  Back    D-Pad  Navigate    Touch Supported",
++                ui->config.accept_label ? ui->config.accept_label : "\xE2\x9C\x95",
++                ui->config.back_label ? ui->config.back_label : "\xE2\x97\x8B");
++#else
+             std::snprintf(hint, sizeof hint, "%s  Select    %s  Back    D-pad / Arrows  Navigate",
+                 ui->config.accept_label ? ui->config.accept_label : "Select",
+                 ui->config.back_label ? ui->config.back_label : "Back");
++#endif
+         }
+         float text_h = ImGui::CalcTextSize(hint, nullptr, false, text_w).y;
+         if (ui->status_frames)

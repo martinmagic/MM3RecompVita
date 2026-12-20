@@ -1,0 +1,124 @@
+diff --git a/include/recomp_audio_drc.h b/include/recomp_audio_drc.h
+index f32bd34..94cbfea 100644
+--- a/include/recomp_audio_drc.h
++++ b/include/recomp_audio_drc.h
+@@ -78,7 +78,8 @@ typedef struct rab_bridge {
+     int    half;            /* taps/2                                          */
+     float *coeffs;          /* phases*taps, DC-normalized per phase            */
+     float *ring;            /* cap_frames*channels, interleaved float          */
+-    int64_t cap;            /* ring capacity in frames                         */
++    int64_t cap;            /* ring capacity in frames (power of two)          */
++    int64_t cap_mask;       /* cap - 1 for division-free ring indexing         */
+ 
+     /* SPSC stream position */
+     uint64_t in_count;      /* frames ever pushed (monotonic)                  */
+@@ -258,7 +259,11 @@ int rab_init(rab_bridge *b, const rab_config *cfg) {
+     double cap_ms = cfg->ring_ms;
+     if (cap_ms < cfg->target_ms + 40.0) cap_ms = cfg->target_ms + 40.0;
+     if (cap_ms < cfg->preroll_ms + 40.0) cap_ms = cfg->preroll_ms + 40.0; /* hold the boot pre-roll */
+-    b->cap = (int64_t)(cfg->source_rate * cap_ms / 1000.0) + cfg->taps + 2;
++    int64_t raw_cap = (int64_t)(cfg->source_rate * cap_ms / 1000.0) + cfg->taps + 2;
++    int64_t p2_cap = 64;
++    while (p2_cap < raw_cap && p2_cap <= (INT64_MAX >> 1)) p2_cap <<= 1;
++    b->cap = p2_cap >= raw_cap ? p2_cap : raw_cap;
++    b->cap_mask = (b->cap & (b->cap - 1)) == 0 ? (b->cap - 1) : 0;
+     b->ring = (float *)calloc((size_t)b->cap * cfg->channels, sizeof(float));
+     if (!b->ring) { free(b->coeffs); b->coeffs = NULL; return 7; }
+ 
+@@ -312,7 +317,8 @@ void rab_push(rab_bridge *b, const int16_t *in, int frames) {
+             b->out_pos += 1.0;
+             b->stats.overflow_drops++;
+         }
+-        int64_t w = (int64_t)(b->in_count % (uint64_t)b->cap);
++        int64_t w = b->cap_mask ? (int64_t)(b->in_count & (uint64_t)b->cap_mask)
++                                : (int64_t)(b->in_count % (uint64_t)b->cap);
+         float *slot = b->ring + w * ch;
+         for (int c = 0; c < ch; ++c)
+             slot[c] = (float)in[f * ch + c] * (1.0f / 32768.0f);
+@@ -335,7 +341,8 @@ int rab_try_push_prepared(rab_bridge *b, const float *in, int frames) {
+         return 0;
+ 
+     size_t ch = (size_t)b->cfg.channels;
+-    size_t w = (size_t)(b->in_count % (uint64_t)b->cap);
++    size_t w = b->cap_mask ? (size_t)(b->in_count & (uint64_t)b->cap_mask)
++                           : (size_t)(b->in_count % (uint64_t)b->cap);
+     size_t first = (size_t)b->cap - w;
+     if (first > (size_t)frames) first = (size_t)frames;
+     memcpy(b->ring + w * ch, in, first * ch * sizeof(float));
+@@ -399,7 +406,7 @@ static void rab__filter_window(const rab_bridge *b, int64_t first,
+         ++k;
+     }
+     if (k < taps) {
+-        int64_t frame = first % b->cap;
++        int64_t frame = b->cap_mask ? (first & b->cap_mask) : (first % b->cap);
+         while (k < taps) {
+             int count = taps - k;
+             const int64_t available = b->cap - frame;
+@@ -431,15 +438,20 @@ static void rab__sample_at(const rab_bridge *b, double pos, float *s) {
+     if (phase >= b->cfg.phases) phase = b->cfg.phases - 1;
+     if (phase < 0) phase = 0;
+     const float *cz = b->coeffs + (size_t)phase * b->cfg.taps;
++#ifdef __vita__
++    rab__filter_window(b, i - b->half + 1, cz, s);
++    return;
++#else
+     if (b->cfg.delivery_profile == 2) {
+         rab__filter_window(b, i - b->half + 1, cz, s);
+         return;
+     }
++#endif
+     float s0 = 0.0f, s1 = 0.0f;
+     for (int k = 0; k < b->cfg.taps; ++k) {
+         int64_t m = i - b->half + 1 + k;
+         if (m < 0) m = 0;
+-        const float *sl = b->ring + (m % b->cap) * ch;
++        const float *sl = b->ring + (b->cap_mask ? (m & b->cap_mask) : (m % b->cap)) * ch;
+         s0 += cz[k] * sl[0];
+         if (ch == 2) s1 += cz[k] * sl[1];
+     }
+@@ -450,8 +462,9 @@ static double rab__loop_score(const rab_bridge *b, int64_t end_i, int L, int W,
+     int ch = b->cfg.channels;
+     double num = 0.0, d1 = 0.0, d2 = 0.0;
+     for (int k = 0; k < W; k += stride) {
+-        float a = b->ring[((end_i - k)     % b->cap) * ch];
+-        float c = b->ring[((end_i - L - k) % b->cap) * ch];
++        int64_t ia = end_i - k, ic = end_i - L - k;
++        float a = b->ring[(b->cap_mask ? (ia & b->cap_mask) : (ia % b->cap)) * ch];
++        float c = b->ring[(b->cap_mask ? (ic & b->cap_mask) : (ic % b->cap)) * ch];
+         num += (double)a * c; d1 += (double)a * a; d2 += (double)c * c;
+     }
+     return num / (sqrt(d1 * d2) + 1e-9);
+@@ -475,8 +488,9 @@ static double rab__find_loop_len(const rab_bridge *b, int64_t end_i) {
+     for (int L = Lmin; L <= Lmax; ++L) {
+         double num = 0.0, d1 = 0.0, d2 = 0.0;
+         for (int k = 0; k < W; ++k) {
+-            float a = b->ring[((end_i - k)     % b->cap) * ch];
+-            float c = b->ring[((end_i - L - k) % b->cap) * ch];
++            int64_t ia = end_i - k, ic = end_i - L - k;
++            float a = b->ring[(b->cap_mask ? (ia & b->cap_mask) : (ia % b->cap)) * ch];
++            float c = b->ring[(b->cap_mask ? (ic & b->cap_mask) : (ic % b->cap)) * ch];
+             num += (double)a * c; d1 += (double)a * a; d2 += (double)c * c;
+         }
+         double r = num / (sqrt(d1 * d2) + 1e-9);
+@@ -547,16 +561,20 @@ void rab_pull(rab_bridge *b, int16_t *out, int frames) {
+             int phase = (int)(fr * b->cfg.phases);
+             if (phase >= b->cfg.phases) phase = b->cfg.phases - 1;
+             const float *cz = b->coeffs + (size_t)phase * b->cfg.taps;
++#ifdef __vita__
++            rab__filter_window(b, i - b->half + 1, cz, s);
++#else
+             if (b->cfg.delivery_profile == 2) {
+                 rab__filter_window(b, i - b->half + 1, cz, s);
+             } else {
+                 for (int k = 0; k < b->cfg.taps; ++k) {
+                     int64_t m = i - b->half + 1 + k;
+-                    const float *sl = b->ring + (m % b->cap) * ch;
++                    const float *sl = b->ring + (b->cap_mask ? (m & b->cap_mask) : (m % b->cap)) * ch;
+                     s[0] += cz[k] * sl[0];
+                     if (ch == 2) s[1] += cz[k] * sl[1];
+                 }
+             }
++#endif
+             b->out_pos += step;             /* advance only when we consumed live */
+             delivering = 1;
+         } else if (b->primed && b->cfg.stretch_enable

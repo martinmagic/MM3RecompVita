@@ -1,0 +1,65 @@
+diff --git a/src/atomic_file.c b/src/atomic_file.c
+index b62c9d8..182f7f7 100644
+--- a/src/atomic_file.c
++++ b/src/atomic_file.c
+@@ -18,6 +18,9 @@
+ #else
+ #include <fcntl.h>
+ #include <unistd.h>
++#ifndef SSIZE_MAX
++#define SSIZE_MAX LONG_MAX
++#endif
+ #endif
+ 
+ enum { ATOMIC_REPLACE, ATOMIC_CREATE, NATIVE_EXCLUSIVE_CREATE };
+@@ -110,11 +113,21 @@ static int atomic_replace_windows(RecompAtomicFile *file,HANDLE *publication)
+ static char *atomic_absolute_path(const char *path)
+ {
+     size_t length=strlen(path);
++#ifdef __vita__
++    const char *colon=strchr(path,':');
++    const char *slash=strchr(path,'/');
++    if(path[0]=='/'||(colon&&(!slash||colon<slash))){
++        char *result=malloc(length+1);
++        if(result)memcpy(result,path,length+1);
++        return result;
++    }
++#else
+     if(path[0]=='/'){
+         char *result=malloc(length+1);
+         if(result)memcpy(result,path,length+1);
+         return result;
+     }
++#endif
+     size_t capacity=256;
+     char *working;
+     for(;;){
+@@ -291,6 +304,8 @@ int recomp_atomic_file_commit(RecompAtomicFile *file)
+     if(ok&&_commit(_fileno(file->stream)))ok=0;
+     if(ok&&file->mode!=NATIVE_EXCLUSIVE_CREATE&&!DuplicateHandle(GetCurrentProcess(),(HANDLE)_get_osfhandle(_fileno(file->stream)),
+                              GetCurrentProcess(),&publication,0,FALSE,DUPLICATE_SAME_ACCESS))ok=0;
++#elif defined(__vita__)
++    /* Vita newlib does not implement fsync() on ux0: FAT/exFAT descriptors. */
+ #else
+     if(ok&&fsync(fileno(file->stream)))ok=0;
+ #endif
+@@ -302,6 +317,19 @@ int recomp_atomic_file_commit(RecompAtomicFile *file)
+     if(ok&&file->mode!=NATIVE_EXCLUSIVE_CREATE)ok=atomic_replace_windows(file,&publication);
+     if(publication!=INVALID_HANDLE_VALUE)CloseHandle(publication);
+     if(ok)file->owns_temporary=0;
++#elif defined(__vita__)
++    if(ok&&file->mode!=NATIVE_EXCLUSIVE_CREATE){
++        if(file->mode==ATOMIC_CREATE){
++            if(access(file->target,F_OK)==0||rename(file->temporary,file->target))ok=0;
++            else file->owns_temporary=0;
++        }else{
++            if(rename(file->temporary,file->target)!=0){
++                (void)remove(file->target);
++                if(rename(file->temporary,file->target)!=0)ok=0;
++                else file->owns_temporary=0;
++            }else file->owns_temporary=0;
++        }
++    }
+ #else
+     if(ok&&file->mode!=NATIVE_EXCLUSIVE_CREATE){
+         if(file->mode==ATOMIC_CREATE){

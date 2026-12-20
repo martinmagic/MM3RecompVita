@@ -40,6 +40,9 @@
 #include "mod_savestate.h"
 #include "mod_runtime.h"
 #include "cyc_widescreen.h"
+#ifdef __vita__
+#include "cyc_vita.h"
+#endif
 
 #include <stdint.h>
 #include <stdio.h>
@@ -695,26 +698,25 @@ typedef struct {
     int part[240];       /* 0: upper screen, 1: lower (vertical transitions) */
 } Lines;
 
-static uint8_t nametable_tile(int line, int native_x)
-{
-    int x = (cyc_render_line_scroll_x(line) + native_x) & 511;
-    int y = cyc_render_line_scroll_y(line);
-    uint16_t a = (uint16_t)(0x2000 + ((x >> 8) & 1) * 0x400 + (y >= 240 ? 0x800 : 0) +
-                            ((y % 240) >> 3) * 32 + ((x & 255) >> 3));
-    return cyc_render_nametable(a);
-}
-
 /* How many sampled native tiles the decoder predicts, with screens[part]. */
 static int score(const Lines *l, int cam, const int screens[2], int *samples)
 {
     int hit = 0, n = 0;
+    int cam_lo = cam & 255;
     for (int y = 4; y < 240; y += 8) {
         if (!(cyc_render_line_mask(y) & 8)) continue;
+        int sx0 = cyc_render_line_scroll_x(y);
+        int sy = cyc_render_line_scroll_y(y);
+        int sy_mod = sy >= 240 ? sy - 240 : sy;
+        uint16_t nt_row = (uint16_t)(0x2000 + (sy >= 240 ? 0x800 : 0) + ((sy_mod >> 3) << 5));
+        int base_wx = screens[l->part[y]] * 256 + cam_lo;
+        int tile_r = l->fine_y[y] >> 3;
         for (int x = 8; x < 256; x += 8) {
-            int wx = screens[l->part[y]] * 256 + (cam & 255) + x;
             uint8_t tile, pal;
-            level_tile(wx >> 3, l->fine_y[y] >> 3, &tile, &pal);
-            hit += tile == nametable_tile(y, x);
+            level_tile((base_wx + x) >> 3, tile_r, &tile, &pal);
+            int sx = (sx0 + x) & 511;
+            uint16_t a = (uint16_t)(nt_row + ((sx >> 8) ? 0x400 : 0) + ((sx & 255) >> 3));
+            hit += tile == cyc_render_nametable(a);
             n++;
         }
     }
@@ -727,6 +729,167 @@ static int fallback(const char *why)
     s_reason = why;
     s_fallback++;
     return 0;
+}
+
+typedef struct {
+    uint32_t *out;
+    const uint32_t *native;
+    const uint8_t *native_opaque;
+    const uint8_t *chr;
+    const uint32_t *chr_off;
+    const Lines *l;
+    const uint32_t *colors;
+    int width, left, right, cam, play_x0;
+    int screens[2];
+    bool direct_chr;
+} RenderWorldCtx;
+
+static void render_world_rows(int y0, int y1, void *arg)
+{
+    const RenderWorldCtx *ctx = (const RenderWorldCtx *)arg;
+    uint32_t *out = ctx->out;
+    const uint32_t *native = ctx->native;
+    const uint8_t *native_opaque = ctx->native_opaque;
+    const uint8_t *chr = ctx->chr;
+    const uint32_t *chr_off = ctx->chr_off;
+    const Lines *l = ctx->l;
+    const uint32_t *colors = ctx->colors;
+    const int width = ctx->width, left = ctx->left, right = ctx->right;
+    const int cam = ctx->cam, play_x0 = ctx->play_x0;
+    const int s0 = ctx->screens[0], s1 = ctx->screens[1];
+    const bool direct_chr = ctx->direct_chr;
+    const uint32_t bg0 = colors[0];
+
+    int cache_screen = -1, cache_row_tile = -1, cache_tx0 = 0, cache_ntx = 0;
+    uint8_t cache_tile[128], cache_pal[128];
+
+    for (int y = y0; y < y1; y++) {
+        int sl = left, sr = right, screen = ctx->screens[l->part[y]], row = l->fine_y[y];
+        if (s0 != s1) screen_range(screen, &sl, &sr);
+        uint16_t table = cyc_render_line_bg_table(y);
+        bool clip_left = !(cyc_render_line_mask(y) & 2);
+        uint32_t *line = out + y * width;
+        uint8_t *opaque = s_opaque + y * width;
+        int nx_min = clip_left ? 8 : 0;
+        int copy_l = play_x0 + nx_min;
+        int copy_r = play_x0 + SEAM;
+        if (copy_l < 0) copy_l = 0;
+        if (copy_r > width) copy_r = width;
+        int base_wx = screen * 256 + (cam & 255) - play_x0;
+        int row_tile = row >> 3;
+        int row_fine = row & 7;
+
+        if (screen != cache_screen || row_tile != cache_row_tile) {
+            cache_screen = screen;
+            cache_row_tile = row_tile;
+            cache_tx0 = base_wx >> 3;
+            int tx_end = ((base_wx + width - 1) >> 3) + 1;
+            cache_ntx = tx_end - cache_tx0;
+            if (cache_ntx > 128) cache_ntx = 128;
+            for (int i = 0; i < cache_ntx; ++i)
+                level_tile(cache_tx0 + i, row_tile, &cache_tile[i], &cache_pal[i]);
+        }
+
+        int x = 0;
+        while (x < copy_l) {
+            int wx = base_wx + x;
+            if (wx < sl || wx >= sr) {
+                line[x] = 0xFF000000u;
+                opaque[x] = 0;
+                x++;
+                continue;
+            }
+            int tx = wx >> 3;
+            int bit_off = wx & 7;
+            int count = 8 - bit_off;
+            if (x + count > copy_l) count = copy_l - x;
+            if (wx + count > sr) count = sr - wx;
+            uint8_t tile, c_pal;
+            int ci = tx - cache_tx0;
+            if ((unsigned)ci < (unsigned)cache_ntx) {
+                tile = cache_tile[ci];
+                c_pal = cache_pal[ci];
+            } else {
+                level_tile(tx, row_tile, &tile, &c_pal);
+            }
+            uint16_t p = (uint16_t)(table + tile * 16 + row_fine);
+            unsigned lo, hi;
+            if (direct_chr) {
+                const uint8_t *cp = chr + (chr_off[p >> 10] | (p & 0x3FFu));
+                lo = (unsigned)cp[0] << bit_off;
+                hi = (unsigned)cp[8] << bit_off;
+            } else {
+                lo = (unsigned)cyc_render_chr(p) << bit_off;
+                hi = (unsigned)cyc_render_chr((uint16_t)(p + 8)) << bit_off;
+            }
+            if ((lo | hi) == 0 && count == 8) {
+                for (int n = 0; n < 8; ++n) line[x + n] = bg0;
+                memset(opaque + x, 0, 8);
+                x += 8;
+            } else {
+                const uint32_t *tcol = colors + c_pal * 4;
+                for (int n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
+                    unsigned pixel = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
+                    opaque[x] = (uint8_t)(pixel != 0);
+                    line[x] = pixel ? tcol[pixel] : bg0;
+                }
+            }
+        }
+
+        if (copy_r > copy_l) {
+            int n = copy_r - copy_l;
+            int nx0 = copy_l - play_x0;
+            if (native) memcpy(line + copy_l, native + y * 256 + nx0, (size_t)n * sizeof(uint32_t));
+            else cyc_render_background_row(line + copy_l, y, nx0, n);
+            memcpy(opaque + copy_l, native_opaque + y * 256 + nx0, (size_t)n);
+        }
+
+        x = copy_r;
+        while (x < width) {
+            int wx = base_wx + x;
+            if (wx < sl || wx >= sr) {
+                line[x] = 0xFF000000u;
+                opaque[x] = 0;
+                x++;
+                continue;
+            }
+            int tx = wx >> 3;
+            int bit_off = wx & 7;
+            int count = 8 - bit_off;
+            if (x + count > width) count = width - x;
+            if (wx + count > sr) count = sr - wx;
+            uint8_t tile, c_pal;
+            int ci = tx - cache_tx0;
+            if ((unsigned)ci < (unsigned)cache_ntx) {
+                tile = cache_tile[ci];
+                c_pal = cache_pal[ci];
+            } else {
+                level_tile(tx, row_tile, &tile, &c_pal);
+            }
+            uint16_t p = (uint16_t)(table + tile * 16 + row_fine);
+            unsigned lo, hi;
+            if (direct_chr) {
+                const uint8_t *cp = chr + (chr_off[p >> 10] | (p & 0x3FFu));
+                lo = (unsigned)cp[0] << bit_off;
+                hi = (unsigned)cp[8] << bit_off;
+            } else {
+                lo = (unsigned)cyc_render_chr(p) << bit_off;
+                hi = (unsigned)cyc_render_chr((uint16_t)(p + 8)) << bit_off;
+            }
+            if ((lo | hi) == 0 && count == 8) {
+                for (int n = 0; n < 8; ++n) line[x + n] = bg0;
+                memset(opaque + x, 0, 8);
+                x += 8;
+            } else {
+                const uint32_t *tcol = colors + c_pal * 4;
+                for (int n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
+                    unsigned pixel = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
+                    opaque[x] = (uint8_t)(pixel != 0);
+                    line[x] = pixel ? tcol[pixel] : bg0;
+                }
+            }
+        }
+    }
 }
 
 static int render_world(uint32_t *out, int width, int height, int native_x0, const uint32_t *native, void *user)
@@ -749,7 +912,8 @@ static int render_world(uint32_t *out, int width, int height, int native_x0, con
     Lines l;
     int part = 0, previous = -1;
     for (int y = 0; y < 240; y++) {
-        int fy = cyc_render_line_scroll_y(y) % 240;
+        int sy = cyc_render_line_scroll_y(y);
+        int fy = sy >= 240 ? sy - 240 : sy;
         if (previous >= 0 && fy < previous) part = 1;
         l.fine_y[y] = fy; l.part[y] = part; previous = fy;
     }
@@ -779,25 +943,18 @@ static int render_world(uint32_t *out, int width, int height, int native_x0, con
      * There the background comes from the level and only the sprites from the
      * frame. */
     const uint8_t *native_opaque = cyc_frame_bg_opaque();
-    for (int y = 0; y < height; y++) {
-        int sl = left, sr = right, screen = screens[l.part[y]], row = l.fine_y[y];
-        if (screens[0] != screens[1]) screen_range(screen, &sl, &sr);   /* vertical transition: each part's own */
-        uint16_t table = cyc_render_line_bg_table(y);
-        bool clip_left = !(cyc_render_line_mask(y) & 2);
-        uint32_t *line = out + y * width;
-        uint8_t *opaque = s_opaque + y * width;
-        for (int x = 0; x < width; x++) {
-            int nx = x - play_x0;
-            opaque[x] = 0;
-            if (nx >= (clip_left ? 8 : 0) && nx < SEAM) {
-                line[x] = native[y * 256 + nx];
-                opaque[x] = native_opaque[y * 256 + nx];
-                continue;
-            }
-            int wx = screen * 256 + (cam & 255) + nx;
-            line[x] = wx < sl || wx >= sr ? 0xFF000000u : level_pixel(wx, row, table, colors, &opaque[x]);
-        }
-    }
+    const uint8_t *chr = NULL;
+    const uint32_t *chr_off = NULL;
+    const bool direct_chr = cyc_render_chr_direct(&chr, &chr_off);
+    RenderWorldCtx rw_ctx = {
+        out, native, native_opaque, chr, chr_off, &l, colors,
+        width, left, right, cam, play_x0, { screens[0], screens[1] }, direct_chr
+    };
+#ifdef __vita__
+    cyc_vita_parallel_for(height, render_world_rows, &rw_ctx);
+#else
+    render_world_rows(0, height, &rw_ctx);
+#endif
     if (s_check && cyc_render_background(s_bg)) {
         /* The decoder's own picture of the native area against the PPU's
          * background-only capture: palettes, CHR banks and fine scroll. */
@@ -921,26 +1078,54 @@ static int panels(uint32_t *out,int width,int height)
     } else panel_scene(out,mode==3);
     cyc_render_set_native_origin(0); return 1;
 }
+typedef struct {
+    uint32_t *out;
+    const uint8_t *native_opaque;
+    int width, left;
+} PillarboxCtx;
+
+static void pillarbox_rows(int y0, int y1, void *arg)
+{
+    const PillarboxCtx *ctx = (const PillarboxCtx *)arg;
+    uint32_t *out = ctx->out;
+    const uint8_t *native_opaque = ctx->native_opaque;
+    const int width = ctx->width, left = ctx->left;
+    const int right_n = width - left - 256;
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = out + y * width;
+        uint8_t *op = s_opaque + y * width;
+        for (int x = 0; x < left; x++) row[x] = 0xFF000000u;
+        cyc_render_background_row(row + left, y, 0, 256);
+        for (int x = left + 256; x < width; x++) row[x] = 0xFF000000u;
+        memset(op, 0, (size_t)left);
+        memcpy(op + left, native_opaque + y * 256, 256);
+        if (right_n > 0) memset(op + left + 256, 0, (size_t)right_n);
+    }
+}
+
 static int compose(uint32_t *out, int width, int height, int native_x0, const uint32_t *native, void *user)
 {
     if (panels(out,width,height)) return 1;
     if (mm3_coop_enabled() || s_no_flicker || s_mode != NES_VIDEO_STOCK) {
-        if (!cyc_render_background(s_character_picture)) return 0;
+        if (!cyc_background_enabled || !cyc_background_valid) return 0;
         if (width == 256) {
-            memcpy(out,s_character_picture,sizeof s_character_picture);
+            if (!cyc_render_background(out)) return 0;
             if (!mm3_coop_menu_active()) combined_sprites(out,width,0,cyc_frame_bg_opaque(),1); return 1;
         }
-        if (render_world(out,width,height,native_x0,s_character_picture,user)) {
+        if (render_world(out,width,height,native_x0,NULL,user)) {
             if (!mm3_coop_menu_active()) combined_sprites(out,width,cyc_render_native_origin(width),s_opaque,1); return 1;
         }
-        if (!mm3_coop_menu_active()) combined_sprites(s_character_picture,256,0,cyc_frame_bg_opaque(),1);
-        int left = (width-256)/2;
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) out[y*width+x] = 0xFF000000u;
-            memcpy(out+y*width+left,s_character_picture+y*256,256*sizeof *out);
-        }
+        int left = (width - 256) / 2;
+        PillarboxCtx pb = { out, cyc_frame_bg_opaque(), width, left };
+#ifdef __vita__
+        cyc_vita_parallel_for(height, pillarbox_rows, &pb);
+#else
+        pillarbox_rows(0, height, &pb);
+#endif
+        if (!mm3_coop_menu_active()) combined_sprites(out, width, left, s_opaque, 1);
         cyc_render_set_native_origin(left); return 1;
     }
+    if (!native) native = cyc_frame_argb();
     int changed = mm3_proto_native_picture(s_character_picture);
     if (changed) native = s_character_picture;
     if (width == 256) {
@@ -953,8 +1138,10 @@ static int compose(uint32_t *out, int width, int height, int native_x0, const ui
     if (!changed && !mm3_coop_enabled()) return 0;
     int left = (width - 256) / 2;
     for (int y = 0; y < height; y++) {
-        for (int x = 0; x < width; x++) out[y * width + x] = 0xFF000000u;
-        memcpy(out + y * width + left, native + y * 256, 256 * sizeof *out);
+        uint32_t *row = out + y * width;
+        for (int x = 0; x < left; x++) row[x] = 0xFF000000u;
+        memcpy(row + left, native + y * 256, 256 * sizeof *out);
+        for (int x = left + 256; x < width; x++) row[x] = 0xFF000000u;
     }
     cyc_render_set_native_origin(left);
     return mm3_coop_paint(out, width, left, NULL) || changed;

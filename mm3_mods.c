@@ -33,7 +33,11 @@ const CycInputProfile mm3_input_profile = {
     .id = "megaman-weapons-1",
     .game_label = {"Previous weapon (L)", "Next weapon (R)"},
     .game_pad = {"leftshoulder", "rightshoulder"},
+#ifdef __vita__
+    .shortcut_pad = {"none", "back+start", NULL, NULL, NULL, NULL, NULL}
+#else
     .shortcut_pad = {"none", "leftstick+rightstick", NULL, NULL, NULL, NULL, NULL}
+#endif
 };
 
 static uint8_t ram(unsigned address) { return cyc_cpu_ram()[address & 0x7FF]; }

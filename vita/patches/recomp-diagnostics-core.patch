@@ -1,0 +1,31 @@
+diff --git a/src/diagnostics_server.c b/src/diagnostics_server.c
+index 3afc029..2342040 100644
+--- a/src/diagnostics_server.c
++++ b/src/diagnostics_server.c
+@@ -48,12 +48,18 @@ struct DiagServer {
+ static int nonblocking(sock_t fd) {
+ #ifdef _WIN32
+     u_long enabled=1; return ioctlsocket(fd,FIONBIO,&enabled)==0;
++#elif defined(__vita__)
++    int enabled=1; return setsockopt(fd,SOL_SOCKET,SO_NONBLOCK,&enabled,sizeof(enabled))==0;
+ #else
+     int flags=fcntl(fd,F_GETFL,0);
+     return flags>=0 && fcntl(fd,F_SETFL,flags|O_NONBLOCK)==0;
+ #endif
+ }
+ DiagServer* diag_server_create(uint16_t port) {
++#ifdef __vita__
++    (void)port;
++    return NULL;
++#else
+ #ifdef _WIN32
+     WSADATA data;
+     if(WSAStartup(MAKEWORD(2,2),&data)!=0)return NULL;
+@@ -89,6 +95,7 @@ DiagServer* diag_server_create(uint16_t port) {
+ #endif
+     if(getsockname(s->listener,(struct sockaddr*)&address,&length)!=0){diag_server_destroy(s);return NULL;}
+     s->port=ntohs(address.sin_port);return s;
++#endif
+ }
+ void diag_server_destroy(DiagServer* s) {
+     if(!s)return;

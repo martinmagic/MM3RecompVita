@@ -1,0 +1,4053 @@
+diff --git a/runner/cyc/cpu6502.c b/runner/cyc/cpu6502.c
+index 5e6c6a5..342ed0b 100644
+--- a/runner/cyc/cpu6502.c
++++ b/runner/cyc/cpu6502.c
+@@ -1,5 +1,6 @@
+ /* cpu6502.c - the CPU sequences that are not instruction templates. See
+  * cpu6502.h. */
++#define CYC_CPU_FAST_IMPL 1
+ #include "cpu6502.h"
+ #include "cyc_core.h"
+ 
+@@ -10,6 +11,109 @@ void (*cyc_cpu_rts_observer)(void);
+ uint8_t (*cyc_cpu_ram_read_policy)(uint16_t pc, uint16_t addr, uint8_t value);
+ bool (*cyc_cpu_ram_write_policy)(uint16_t pc, uint16_t addr, uint8_t value);
+ 
++#if defined(__vita__) && NESRECOMP_NATIVE_INTERVALS && !NESRECOMP_HEADROOM_COUNTERS
++#include "hw_internal.h"
++/* Shared, zero-spill hot bus helpers for all recompiled PRG banks on Vita.
++ * All hot fields live in one 32-byte L1 D-cache line (g_vita_iv) with a single
++ * credit check and packed 32-bit bus_word store. */
++static __attribute__((noinline, cold)) bool vita_fetch_rom_slow(uint16_t pc, uint8_t opcode) {
++    if (g_vita_iv.start) cyc_vita_iv_sync();
++    bool r = cpu_fetch_rom_path(pc, opcode);
++    cyc_vita_iv_arm();
++    return r;
++}
++static __attribute__((noinline, cold)) uint8_t vita_read_rom_slow(uint16_t addr, uint8_t value, unsigned f) {
++    if (g_vita_iv.start) cyc_vita_iv_sync();
++    uint8_t r = cpu_read_rom(addr, value, f);
++    cyc_vita_iv_arm();
++    return r;
++}
++static __attribute__((noinline, cold)) uint8_t vita_read_slow(uint16_t addr, unsigned f) {
++    if (g_vita_iv.start) cyc_vita_iv_sync();
++    uint8_t r = cpu_read(addr, f);
++    cyc_vita_iv_arm();
++    return r;
++}
++static __attribute__((noinline, cold)) void vita_write_slow(uint16_t addr, uint8_t value, unsigned f) {
++    if (g_vita_iv.start) cyc_vita_iv_sync();
++    cpu_write(addr, value, f);
++    cyc_vita_iv_arm();
++}
++static __attribute__((noinline, cold)) void vita_ram_write_slow(uint16_t pc, uint16_t addr, uint8_t value, unsigned f) {
++    if (g_vita_iv.start) cyc_vita_iv_sync();
++    cpu_ram_write(pc, addr, value, f);
++    cyc_vita_iv_arm();
++}
++
++bool cyc_vita_fetch_rom(uint16_t pc, uint8_t opcode) {
++    CycVitaFastIv *iv = &g_vita_iv;
++    unsigned c = iv->credit;
++    if (__builtin_expect(c != 0, 1)) {
++        iv->credit = c - 1;
++        iv->bus_word = (uint32_t)pc | ((uint32_t)opcode << 16) | ((uint32_t)HW_FETCH << 24);
++        iv->driven = 1;
++        return false;
++    }
++    return vita_fetch_rom_slow(pc, opcode);
++}
++
++uint8_t cyc_vita_read_rom(uint16_t addr, uint8_t value, unsigned f) {
++    CycVitaFastIv *iv = &g_vita_iv;
++    unsigned c = iv->credit;
++    if (__builtin_expect(c != 0, 1)) {
++        iv->credit = c - 1;
++        iv->bus_word = (uint32_t)addr | ((uint32_t)value << 16) | ((uint32_t)HW_READ << 24);
++        iv->driven = 1;
++        return value;
++    }
++    return vita_read_rom_slow(addr, value, f);
++}
++
++uint8_t cyc_vita_read(uint16_t addr, unsigned f) {
++    CycVitaFastIv *iv = &g_vita_iv;
++    unsigned c = iv->credit;
++    if (__builtin_expect(c != 0 && addr < 0x2000u, 1)) {
++        iv->credit = c - 1;
++        iv->driven = 1;
++        uint8_t value = iv->ram[addr & 0x7ffu];
++        iv->bus_word = (uint32_t)addr | ((uint32_t)value << 16) | ((uint32_t)HW_READ << 24);
++        return value;
++    }
++    return vita_read_slow(addr, f);
++}
++
++uint8_t __attribute__((noinline, cold)) cyc_vita_ram_read_policy_slow(uint16_t pc, uint16_t addr, uint8_t value) {
++    hw_native_flush();
++    return cyc_cpu_ram_read_policy(pc, (uint16_t)(addr & 0x7ff), value);
++}
++
++void cyc_vita_write(uint16_t addr, uint8_t value, unsigned f) {
++    CycVitaFastIv *iv = &g_vita_iv;
++    if (__builtin_expect(addr < iv->write_limit, 1)) {
++        unsigned c = iv->credit;
++        if (__builtin_expect(c != 0, 1)) {
++            iv->credit = c - 1;
++            iv->ram[addr & 0x7ffu] = value;
++            iv->bus_word = (uint32_t)addr | ((uint32_t)value << 16) | ((uint32_t)HW_WRITE << 24);
++            return;
++        }
++    }
++    vita_write_slow(addr, value, f);
++}
++
++void cyc_vita_ram_write(uint16_t pc, uint16_t addr, uint8_t value, unsigned f) {
++    CycVitaFastIv *iv = &g_vita_iv;
++    unsigned c = iv->credit;
++    if (__builtin_expect(c != 0 && addr < iv->write_limit, 1)) {
++        iv->credit = c - 1;
++        iv->ram[addr & 0x7ffu] = value;
++        iv->bus_word = (uint32_t)addr | ((uint32_t)value << 16) | ((uint32_t)HW_WRITE << 24);
++        return;
++    }
++    vita_ram_write_slow(pc, addr, value, f);
++}
++#endif
++
+ void cpu_power_on(void) {
+     hr_start();
+     memset(&cpu, 0, sizeof(cpu));
+diff --git a/runner/cyc/cpu6502.h b/runner/cyc/cpu6502.h
+index 29e24f4..6b9fc27 100644
+--- a/runner/cyc/cpu6502.h
++++ b/runner/cyc/cpu6502.h
+@@ -72,6 +72,14 @@ extern void (*cyc_cpu_rts_observer)(void);
+  * instruction fetches, dummy reads, RMW and I/O never use this callback. */
+ extern uint8_t (*cyc_cpu_ram_read_policy)(uint16_t pc, uint16_t addr, uint8_t value);
+ extern bool (*cyc_cpu_ram_write_policy)(uint16_t pc, uint16_t addr, uint8_t value);
++#if defined(__vita__) && NESRECOMP_NATIVE_INTERVALS && !NESRECOMP_HEADROOM_COUNTERS && !defined(CYC_CPU_FAST_IMPL)
++uint8_t cyc_vita_ram_read_policy_slow(uint16_t pc, uint16_t addr, uint8_t value) __attribute__((cold));
++static __attribute__((always_inline)) inline uint8_t cpu_ram_read_value(uint16_t pc, uint16_t addr, uint8_t value) {
++    if (__builtin_expect(cyc_cpu_ram_read_policy != NULL && addr < 0x2000, 0))
++        return cyc_vita_ram_read_policy_slow(pc, addr, value);
++    return value;
++}
++#else
+ static inline uint8_t cpu_ram_read_value(uint16_t pc, uint16_t addr, uint8_t value) {
+     if (addr < 0x2000 && cyc_cpu_ram_read_policy) {
+         /* The physical access precedes the trusted operand observer. Publish
+@@ -83,6 +91,7 @@ static inline uint8_t cpu_ram_read_value(uint16_t pc, uint16_t addr, uint8_t val
+     }
+     return value;
+ }
++#endif
+ 
+ /* Flags for one CPU cycle. */
+ enum {
+@@ -107,6 +116,18 @@ static inline void cpu_poll(unsigned f) {
+     if ((f & CYC_POLL) || !cpu.do_irq) cpu.do_irq = hw_irq_line() && !cpu.i;
+ }
+ 
++#if defined(__vita__) && NESRECOMP_NATIVE_INTERVALS && !NESRECOMP_HEADROOM_COUNTERS && !defined(CYC_CPU_FAST_IMPL)
++bool    cyc_vita_fetch_rom(uint16_t pc, uint8_t opcode);
++uint8_t cyc_vita_read_rom(uint16_t addr, uint8_t value, unsigned f);
++uint8_t cyc_vita_read(uint16_t addr, unsigned f);
++void    cyc_vita_write(uint16_t addr, uint8_t value, unsigned f);
++void    cyc_vita_ram_write(uint16_t pc, uint16_t addr, uint8_t value, unsigned f);
++
++static inline uint8_t cpu_read(uint16_t addr, unsigned f) { return cyc_vita_read(addr, f); }
++static inline uint8_t cpu_read_rom(uint16_t addr, uint8_t value, unsigned f) { return cyc_vita_read_rom(addr, value, f); }
++static inline void    cpu_write(uint16_t addr, uint8_t value, unsigned f) { cyc_vita_write(addr, value, f); }
++static inline void    cpu_ram_write(uint16_t pc, uint16_t addr, uint8_t value, unsigned f) { cyc_vita_ram_write(pc, addr, value, f); }
++#else
+ static inline uint8_t cpu_read(uint16_t addr, unsigned f) {
+     if (addr < 0x2000) {
+         if (hw_native_reserve()) {
+@@ -180,9 +201,12 @@ static inline void cpu_ram_write(uint16_t pc, uint16_t addr, uint8_t value, unsi
+     }
+     cpu_write(addr, value, f);
+ }
+-static inline uint8_t cpu_ram_rmw_value(uint16_t pc, uint16_t addr, uint8_t value) {
++#endif
++static __attribute__((always_inline)) inline uint8_t cpu_ram_rmw_value(uint16_t pc, uint16_t addr, uint8_t value) {
+     /* Preserve the legacy read-only observer's exclusion of RMW operations. */
+-    return cyc_cpu_ram_write_policy ? cpu_ram_read_value(pc, addr, value) : value;
++    if (__builtin_expect(cyc_cpu_ram_write_policy != NULL, 0))
++        return cpu_ram_read_value(pc, addr, value);
++    return value;
+ }
+ 
+ /* External ROM data in a byte-validated compiled chunk is not necessarily
+@@ -227,6 +251,9 @@ static inline void cpu_trace_instruction(uint16_t pc) {
+  * cpu_interrupt() with cpu.pc still at this instruction. The trace records
+  * the instruction after any DMA cycles that delay the fetch. */
+ static inline bool cpu_fetch_rom_path(uint16_t pc, uint8_t opcode) {
++#if defined(__vita__) && NESRECOMP_NATIVE_INTERVALS && !NESRECOMP_HEADROOM_COUNTERS && !defined(CYC_CPU_FAST_IMPL)
++    return __builtin_expect(cyc_vita_fetch_rom(pc, opcode), 0);
++#else
+     if (hw_native_reserve_fetch()) {
+         /* The opcode is the compiled one; the bus carries what was read. */
+         hw_native_bus(pc, hw_rom_reads_live ? hw_native_rom_value(pc, opcode) : opcode, HW_FETCH);
+@@ -237,6 +264,7 @@ static inline bool cpu_fetch_rom_path(uint16_t pc, uint8_t opcode) {
+     hw_read_rom(pc, opcode);
+     hw_cycle_finish(false);
+     return (cpu.do_nmi | cpu.do_irq | cpu.do_reset) != 0;
++#endif
+ }
+ 
+ /* Standalone callers keep optional PC observation. All actual fetch totals
+diff --git a/runner/cyc/cyc.cmake b/runner/cyc/cyc.cmake
+index a57cc79..9c4ed16 100644
+--- a/runner/cyc/cyc.cmake
++++ b/runner/cyc/cyc.cmake
+@@ -130,6 +130,10 @@ set(NESRECOMP_CYC_SOURCES
+     ${NESRECOMP_CYC_DIR}/../src/mod_savestate.c
+     ${NESRECOMP_CYC_DIR}/../src/rollback/nes_session_config.c
+ )
++if(VITA)
++    list(APPEND NESRECOMP_CYC_SOURCES ${NESRECOMP_CYC_DIR}/cyc_vita.c)
++    add_compile_definitions(NESRECOMP_HEADROOM_COUNTERS=0)
++endif()
+ if(NOT NESRECOMP_DISK_SOURCES)
+     set(NESRECOMP_DISK_BIOS_SOURCE "${NESRECOMP_CYC_DIR}/cyc_disk_none.c")
+     list(APPEND NESRECOMP_CYC_SOURCES ${NESRECOMP_CYC_DIR}/cyc_disk_none.c)
+@@ -170,11 +174,14 @@ if(NOT NESRECOMP_DEBUG_RINGS MATCHES "^(AUTO|ON|OFF)$")
+ endif()
+ set(NESRECOMP_SHADER_PRESET_DIR "" CACHE PATH "Shared GLSL presets to stage under assets/shaders")
+ set(NESRECOMP_CYC_LIBRARIES "")
+-if(UNIX)
++if(UNIX OR VITA)
+     # The C runtime's NTSC palette uses sin/cos. C++ oracle linking can hide
+-    # this dependency, but plain C executables need libm explicitly on Linux.
++    # this dependency, but plain C executables need libm explicitly on Linux/Vita.
+     list(APPEND NESRECOMP_CYC_LIBRARIES m)
+ endif()
++if(VITA)
++    list(APPEND NESRECOMP_CYC_LIBRARIES ScePower_stub SceNet_stub)
++endif()
+ 
+ # The TriCNES oracle: TriCNES's complete machine with the same host, writing
+ # the same --hash-out/--trace-out files as a recompiled build. Used only to
+@@ -230,7 +237,9 @@ function(nesrecomp_cyc_enable_sdl target)
+         ${NESRECOMP_CYC_DIR}/cyc_chat.c ${NESRECOMP_CYC_DIR}/cyc_affinity.c
+         ${NESRECOMP_CYC_DIR}/cyc_shader.c
+         "${NESRECOMP_SHARED_CORE_ROOT}/recomp-presentation-core/src/sdl2.c")
+-    target_compile_definitions(${target} PRIVATE CYC_WITH_GLSL)
++    if(NOT VITA)
++        target_compile_definitions(${target} PRIVATE CYC_WITH_GLSL)
++    endif()
+     if(WIN32)
+         target_link_libraries(${target} PRIVATE ws2_32)
+     endif()
+@@ -276,6 +285,21 @@ function(nesrecomp_cyc_enable_recomp_ui target)
+     if(RUI_BOXART)
+         set(boxart BOXART "${RUI_BOXART}")
+     endif()
++    if(VITA)
++        recomp_target_runtime_ui_vita(${target})
++        target_sources(${target} PRIVATE
++            ${NESRECOMP_CYC_DIR}/cyc_ui_menu.c
++            ${NESRECOMP_CYC_DIR}/cyc_ui_imgui.cpp
++            ${NESRECOMP_CYC_DIR}/cyc_state_ui.cpp
++            ${NESRECOMP_RECOMP_NET_ROOT}/src/lobby_ws/rnet_sha1.c)
++        target_include_directories(${target} PRIVATE
++            ${NESRECOMP_RECOMP_NET_ROOT}/include
++            ${NESRECOMP_RBENGINE_ROOT}/include)
++        _nesrecomp_add_rbengine()
++        target_link_libraries(${target} PRIVATE retcomm_rbengine)
++        target_compile_definitions(${target} PRIVATE CYC_WITH_RECOMP_UI)
++        return()
++    endif()
+     recomp_target_launcher_ui(${target} CONSOLE nes ${boxart})
+     recomp_target_runtime_ui_sdlrenderer2(${target})
+     target_sources(${target} PRIVATE ${NESRECOMP_CYC_DIR}/cyc_ui_menu.c ${NESRECOMP_CYC_DIR}/cyc_ui_launcher.c
+diff --git a/runner/cyc/cyc_diagnostics.c b/runner/cyc/cyc_diagnostics.c
+index 1cc66ce..5a4aa57 100644
+--- a/runner/cyc/cyc_diagnostics.c
++++ b/runner/cyc/cyc_diagnostics.c
+@@ -8,6 +8,9 @@
+ #define _POSIX_C_SOURCE 200809L
+ #endif
+ #include "cyc_diagnostics.h"
++#ifdef __vita__
++#include "cyc_vita.h"
++#endif
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -207,16 +210,31 @@ static bool redirected(FILE *stream)
+ }
+ static void redirect_stream(FILE *stream, int fd, int *saved)
+ {
++#ifdef __vita__
++    (void)stream; (void)fd; (void)saved;
++    return;
++#else
+     if (redirected(stream)) return;
+     *saved = dup(fileno(stream));
+     if (*saved >= 0) {
+         if (dup2(fd, fileno(stream)) >= 0) setvbuf(stream, NULL, _IONBF, 0);
+         else { close(*saved); *saved = -1; }
+     }
++#endif
+ }
+ static int open_log(void)
+ {
+     char root[4096], folder[4096], path[4096];
++#ifdef __vita__
++    snprintf(folder, sizeof(folder), "%s/diagnostics", cyc_vita_data_dir());
++    (void)root;
++    if (mkdir(folder, 0755) && errno != EEXIST) return -1;
++    time_t now = time(NULL); struct tm utc; gmtime_r(&now, &utc);
++    int npath = snprintf(path, sizeof(path), "%s/nesrecomp-%04d%02d%02d-%02d%02d%02d-%u.log", folder,
++        utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec, s_session);
++    if (npath < 0 || npath >= (int)sizeof(path)) return -1;
++    return open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++#else
+ #ifdef __APPLE__
+     uint32_t size = sizeof(root); if (_NSGetExecutablePath(root, &size)) return -1;
+ #else
+@@ -241,6 +259,7 @@ static int open_log(void)
+         utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec, (long)getpid(), s_session);
+     if (npath < 0 || npath >= (int)sizeof(path)) return -1;
+     return open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
++#endif
+ }
+ #endif
+ 
+@@ -312,6 +331,9 @@ bool cyc_diagnostics_enable(void)
+         if (WideCharToMultiByte(CP_UTF8, 0, display.DeviceString, -1, name, sizeof(name), NULL, NULL))
+             cyc_diagnostics_note("display adapter=%s flags=%lu", name, (unsigned long)display.StateFlags);
+     }
++#elif defined(__vita__)
++    s_signal_fd = fd;
++    cyc_diagnostics_note("PS Vita diagnostics log ready");
+ #else
+     s_signal_fd = fd; s_old_abort = signal(SIGABRT, abort_signal);
+     cyc_diagnostics_note("POSIX pid=%ld (Windows minidumps unavailable)", (long)getpid());
+@@ -336,6 +358,8 @@ void cyc_diagnostics_disable(void)
+     if (s_dbghelp) FreeLibrary(s_dbghelp); s_dbghelp = NULL;
+     if (s_saved_out >= 0) { fflush(stdout); _dup2(s_saved_out, _fileno(stdout)); _close(s_saved_out); }
+     if (s_saved_err >= 0) { fflush(stderr); _dup2(s_saved_err, _fileno(stderr)); _close(s_saved_err); }
++#elif defined(__vita__)
++    s_signal_fd = -1;
+ #else
+     signal(SIGABRT, s_old_abort); s_signal_fd = -1;
+     if (s_saved_out >= 0) { fflush(stdout); dup2(s_saved_out, fileno(stdout)); close(s_saved_out); }
+diff --git a/runner/cyc/cyc_frame_pacing.h b/runner/cyc/cyc_frame_pacing.h
+index 3c8aa67..1dca13e 100644
+--- a/runner/cyc/cyc_frame_pacing.h
++++ b/runner/cyc/cyc_frame_pacing.h
+@@ -10,6 +10,11 @@ static inline bool cyc_frame_present_due(uint64_t now, uint64_t next,
+                                         uint64_t period, uint64_t shown,
+                                         bool synced, bool unpaced)
+ {
++#ifdef __vita__
++    (void)now; (void)next; (void)period; (void)shown; (void)synced; (void)unpaced;
++    return true;
++#else
+     return unpaced || !synced || now < next || now - next < period ||
+            now - shown >= 6 * period;
++#endif
+ }
+diff --git a/runner/cyc/cyc_frame_wait.h b/runner/cyc/cyc_frame_wait.h
+index e825432..f1b060e 100644
+--- a/runner/cyc/cyc_frame_wait.h
++++ b/runner/cyc/cyc_frame_wait.h
+@@ -17,6 +17,11 @@ static inline CycFrameWait cyc_frame_wait_create(void) {
+     return w;
+ }
+ static inline void cyc_frame_wait_destroy(CycFrameWait *w){if(w->timer)CloseHandle(w->timer);w->timer=NULL;}
++#elif defined(__vita__)
++#include <psp2/kernel/threadmgr.h>
++typedef struct { int unused; } CycFrameWait;
++static inline CycFrameWait cyc_frame_wait_create(void){CycFrameWait w={0};return w;}
++static inline void cyc_frame_wait_destroy(CycFrameWait *w){(void)w;}
+ #else
+ #include <time.h>
+ typedef struct { int unused; } CycFrameWait;
+@@ -34,6 +39,10 @@ static inline void cyc_frame_wait_until(CycFrameWait *w,Uint64 deadline,Uint64 f
+             if(due.QuadPart&&SetWaitableTimer(w->timer,&due,0,NULL,NULL,FALSE)&&WaitForSingleObject(w->timer,INFINITE)==WAIT_OBJECT_0)continue;
+         }
+         Uint32 ms=(Uint32)(left*1000/frequency);if(ms)SDL_Delay(ms);
++#elif defined(__vita__)
++        (void)w;
++        SceUInt us=(SceUInt)((left-tail)*1000000.0/frequency);
++        if(us>350)sceKernelDelayThread(us-250);
+ #else
+         (void)w;Uint64 ns=(Uint64)((left-tail)*1000000000.0/frequency);
+         struct timespec pause={(time_t)(ns/1000000000),(long)(ns%1000000000)};
+diff --git a/runner/cyc/cyc_hd_gpu.c b/runner/cyc/cyc_hd_gpu.c
+index 42a4906..6f5eff0 100644
+--- a/runner/cyc/cyc_hd_gpu.c
++++ b/runner/cyc/cyc_hd_gpu.c
+@@ -7,7 +7,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
+-#if defined(CYC_WITH_SDL) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
++#if defined(CYC_WITH_SDL) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__vita__)
+ #include <SDL.h>
+ #if SDL_VERSION_ATLEAST(2, 0, 10)
+ #define CYC_HD_GL 1
+diff --git a/runner/cyc/cyc_hooks.h b/runner/cyc/cyc_hooks.h
+index ca3f4c5..3e2c0bf 100644
+--- a/runner/cyc/cyc_hooks.h
++++ b/runner/cyc/cyc_hooks.h
+@@ -59,7 +59,7 @@ extern bool cyc_hook_hit;
+ /* Generated code, at a site's instruction. */
+ static inline bool cyc_hook_stop(uint16_t pc)
+ {
+-    if (!cyc_hooks_armed || (cpu.do_nmi | cpu.do_irq | cpu.do_reset)) return false;
++    if (__builtin_expect(!cyc_hooks_armed || (cpu.do_nmi | cpu.do_irq | cpu.do_reset), 1)) return false;
+     if (cyc_hook_passed == (int32_t)pc) {
+         cyc_hook_passed = -1;
+         return false;
+diff --git a/runner/cyc/cyc_host.c b/runner/cyc/cyc_host.c
+index 3b98b70..c1b66f7 100644
+--- a/runner/cyc/cyc_host.c
++++ b/runner/cyc/cyc_host.c
+@@ -192,6 +192,10 @@
+ #endif
+ #include "cyc_state.h"
+ #include "cyc_video.h"
++#ifdef __vita__
++#include "cyc_vita.h"
++#include <psp2/kernel/processmgr.h>
++#endif
+ #if defined(CYC_LAUNCHER_SHORTCUTS)
+ #include "launcher_icons.h"   /* --desktop-shortcut / --steam-shortcut */
+ #endif
+@@ -1376,6 +1380,17 @@ session_restart:
+ #if defined(CYC_WITH_SDL)
+     /* The window: its settings, and recomp-ui's launcher where the build has it. */
+     if (!headless) {
++#ifdef __vita__
++        static char s_vita_rom[1024];
++        while (!rom_path || !*rom_path) {
++            if (cyc_vita_find_rom(s_vita_rom, sizeof(s_vita_rom))) {
++                rom_path = s_vita_rom;
++                break;
++            }
++            const char *title_name = cyc_native_display_name ? cyc_native_display_name : "MEGA MAN 3 RECOMP";
++            if (!cyc_vita_missing_rom_screen(title_name, NULL)) return 0;
++        }
++#endif
+         int launch = cyc_sdl_prelaunch(&rom_path, fds_bios, &saved_hle, &saved_bios);
+         if (launch) return launch == 1 ? 0 : 2;
+     }
+@@ -2175,6 +2190,9 @@ session_restart:
+ #ifndef CYC_ORACLE
+ int main(int argc, char **argv)
+ {
++#ifdef __vita__
++    cyc_vita_init();
++#endif
+ #ifdef CYC_STARTUP_DIAGNOSTICS
+     /* Capture even failures in argument parsing, settings or launcher setup. */
+     cyc_diagnostics_startup();
+@@ -2182,6 +2200,9 @@ int main(int argc, char **argv)
+     int result = host_main(argc, argv);
+     cyc_path_report_print(stdout, "exit");
+     cyc_diagnostics_exit(result);
++#ifdef __vita__
++    sceKernelExitProcess(result);
++#endif
+     return result;
+ }
+ #endif
+diff --git a/runner/cyc/cyc_input.c b/runner/cyc/cyc_input.c
+index 1519bfc..565df92 100644
+--- a/runner/cyc/cyc_input.c
++++ b/runner/cyc/cyc_input.c
+@@ -58,8 +58,13 @@ void cyc_bindings_default(CycBindings *b)
+         CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_DPAD_UP), CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_DPAD_DOWN),
+         CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_DPAD_LEFT), CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_DPAD_RIGHT),
+     };
++#ifdef __vita__
++    b->source[0] = 2;
++    b->source[1] = 2;
++#else
+     b->source[0] = 1;
+     b->source[1] = 2;
++#endif
+     for (int p = 0; p < CYC_INPUT_PLAYERS; ++p) {
+         if(p>1)b->source[p]=2;
+         b->deadzone[p] = 30;
+@@ -70,6 +75,15 @@ void cyc_bindings_default(CycBindings *b)
+     }
+     /* Shortcuts avoid every default controller key and every key a dev build
+      * keeps for itself (F1-F6). F7/F8 open states and rewind. */
++#ifdef __vita__
++    b->shortcut[CYC_SC_DISK]         = (CycBinding){ 0, 0 };
++    b->shortcut[CYC_SC_MENU]         = (CycBinding){ 0, CYC_PAD_COMBO((1u << SDL_CONTROLLER_BUTTON_BACK) | (1u << SDL_CONTROLLER_BUTTON_START)) };
++    b->shortcut[CYC_SC_FAST_FORWARD] = (CycBinding){ 0, CYC_PAD_COMBO((1u << SDL_CONTROLLER_BUTTON_BACK) | (1u << SDL_CONTROLLER_BUTTON_Y)) };
++    b->shortcut[CYC_SC_SCREENSHOT]   = (CycBinding){ 0, CYC_PAD_COMBO((1u << SDL_CONTROLLER_BUTTON_BACK) | (1u << SDL_CONTROLLER_BUTTON_X)) };
++    b->shortcut[CYC_SC_FULLSCREEN]   = (CycBinding){ 0, 0 };
++    b->shortcut[CYC_SC_STATE_MENU]   = (CycBinding){ 0, CYC_PAD_COMBO((1u << SDL_CONTROLLER_BUTTON_BACK) | (1u << SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) };
++    b->shortcut[CYC_SC_REWIND]       = (CycBinding){ 0, CYC_PAD_COMBO((1u << SDL_CONTROLLER_BUTTON_BACK) | (1u << SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) };
++#else
+     b->shortcut[CYC_SC_DISK]         = (CycBinding){ SDL_SCANCODE_D, CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) };
+     b->shortcut[CYC_SC_MENU]         = (CycBinding){ SDL_SCANCODE_ESCAPE, CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) };
+     b->shortcut[CYC_SC_FAST_FORWARD] = (CycBinding){ SDL_SCANCODE_TAB, CYC_PAD_AXIS(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, 1) };
+@@ -77,6 +91,7 @@ void cyc_bindings_default(CycBindings *b)
+     b->shortcut[CYC_SC_FULLSCREEN]   = (CycBinding){ SDL_SCANCODE_F11, 0 };
+     b->shortcut[CYC_SC_STATE_MENU]   = (CycBinding){ SDL_SCANCODE_F7, CYC_PAD_COMBO((1u << SDL_CONTROLLER_BUTTON_BACK) | (1u << SDL_CONTROLLER_BUTTON_LEFTSTICK)) };
+     b->shortcut[CYC_SC_REWIND]       = (CycBinding){ SDL_SCANCODE_F8, CYC_PAD_COMBO((1u << SDL_CONTROLLER_BUTTON_BACK) | (1u << SDL_CONTROLLER_BUTTON_RIGHTSTICK)) };
++#endif
+ }
+ 
+ /* ---- text forms ---- */
+@@ -174,8 +189,71 @@ bool cyc_pad_parse(const char *text, int *v)
+     return true;
+ }
+ 
++#ifdef __vita__
++static const char *vita_button_glyph(int button)
++{
++    switch (button) {
++    case SDL_CONTROLLER_BUTTON_A:             return "\xE2\x9C\x95"; /* ✕ Cross */
++    case SDL_CONTROLLER_BUTTON_B:             return "\xE2\x97\x8B"; /* ○ Circle */
++    case SDL_CONTROLLER_BUTTON_X:             return "\xE2\x96\xA1"; /* □ Square */
++    case SDL_CONTROLLER_BUTTON_Y:             return "\xE2\x96\xB3"; /* △ Triangle */
++    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:  return "L";
++    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "R";
++    case SDL_CONTROLLER_BUTTON_BACK:          return "SELECT";
++    case SDL_CONTROLLER_BUTTON_START:         return "START";
++    case SDL_CONTROLLER_BUTTON_GUIDE:         return "PS";
++    case SDL_CONTROLLER_BUTTON_DPAD_UP:       return "D-Pad \xE2\x96\xB2";    /* ▲ */
++    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:     return "D-Pad \xE2\x96\xBC";    /* ▼ */
++    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:     return "D-Pad \xE2\x97\x80";    /* ◀ */
++    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:    return "D-Pad \xE2\x96\xB6";    /* ▶ */
++    default: {
++        const char *s = SDL_GameControllerGetStringForButton((SDL_GameControllerButton)button);
++        return s ? s : "?";
++    }
++    }
++}
++
++void cyc_pad_display_text(int v, char *out, size_t n)
++{
++    if (!out || !n) return;
++    out[0] = 0;
++    if (CYC_PAD_IS_BUTTON(v)) {
++        snprintf(out, n, "%s", vita_button_glyph(v - 1));
++    } else if (CYC_PAD_IS_AXIS(v)) {
++        int axis = (v - 100) / 2;
++        bool pos = ((v - 100) & 1) != 0;
++        switch (axis) {
++        case SDL_CONTROLLER_AXIS_LEFTX:  snprintf(out, n, "L-Stick %s", pos ? "\xE2\x96\xB6" : "\xE2\x97\x80"); break;
++        case SDL_CONTROLLER_AXIS_LEFTY:  snprintf(out, n, "L-Stick %s", pos ? "\xE2\x96\xBC" : "\xE2\x96\xB2"); break;
++        case SDL_CONTROLLER_AXIS_RIGHTX: snprintf(out, n, "R-Stick %s", pos ? "\xE2\x96\xB6" : "\xE2\x97\x80"); break;
++        case SDL_CONTROLLER_AXIS_RIGHTY: snprintf(out, n, "R-Stick %s", pos ? "\xE2\x96\xBC" : "\xE2\x96\xB2"); break;
++        default: cyc_pad_text(v, out, n); break;
++        }
++    } else if (CYC_PAD_IS_COMBO(v)) {
++        uint32_t mask = (uint32_t)(v - 1000);
++        size_t at = 0;
++        for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX && at < n; ++b) {
++            if (!(mask & (1u << b))) continue;
++            int w = snprintf(out + at, n - at, "%s%s", at ? " + " : "", vita_button_glyph(b));
++            if (w > 0) at += (size_t)w;
++        }
++        if (!at) snprintf(out, n, "Unbound");
++    } else {
++        snprintf(out, n, "Unbound");
++    }
++}
++#endif
++
+ void cyc_binding_hint(const CycBinding *b, char *out, size_t n)
+ {
++#ifdef __vita__
++    if (b->pad) {
++        cyc_pad_display_text(b->pad, out, n);
++        return;
++    }
++    snprintf(out, n, "Unbound");
++    return;
++#else
+     static const struct { int button; const char *hint; } SHORT[] = {
+         { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, "LB" }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, "RB" },
+         { SDL_CONTROLLER_BUTTON_LEFTSTICK, "L3" },    { SDL_CONTROLLER_BUTTON_RIGHTSTICK, "R3" },
+@@ -196,6 +274,7 @@ void cyc_binding_hint(const CycBinding *b, char *out, size_t n)
+     if (key[0] && pad[0]) snprintf(out, n, "%s / %s", key, pad);
+     else snprintf(out, n, "%s", key[0] ? key : pad[0] ? pad : "DISK");
+     for (char *c = out; *c; ++c) *c = (char)toupper((unsigned char)*c);
++#endif
+ }
+ 
+ /* ---- evaluation ---- */
+@@ -311,7 +390,7 @@ void cyc_input_eval(const CycBindings *b, const CycInputFrame *f, CycInputState
+             }
+             if (on) bits |= (uint8_t)(0x80 >> i);
+         }
+-        if (b->source[p] != 0 && pad >= 0) {
++        if (b->source[p] != 0 && pad >= 0 && !b->left_stick_dpad_off) {
+             /* the left stick also works the D-pad */
+             if (axis_on(f, pad, SDL_CONTROLLER_AXIS_LEFTY, false, threshold)) bits |= 0x08;
+             if (axis_on(f, pad, SDL_CONTROLLER_AXIS_LEFTY, true, threshold)) bits |= 0x04;
+diff --git a/runner/cyc/cyc_input.h b/runner/cyc/cyc_input.h
+index bf44ed0..721bb21 100644
+--- a/runner/cyc/cyc_input.h
++++ b/runner/cyc/cyc_input.h
+@@ -91,6 +91,7 @@ typedef struct {
+     CycBinding shortcut[CYC_SC_COUNT];
+     CycBinding game_button[CYC_INPUT_PLAYERS][CYC_GAME_BUTTONS];
+     unsigned shortcut_off;                     /* bitmask to deactivate CycShortcuts the system cannot use */
++    bool     left_stick_dpad_off;              /* when true, left stick does not mirror D-Pad automatically */
+ } CycBindings;
+ 
+ void cyc_bindings_default(CycBindings *b);
+@@ -111,6 +112,10 @@ void cyc_pad_text(int binding, char *out, size_t n);
+ bool cyc_pad_parse(const char *text, int *binding);
+ /* A short label for toasts and the bar: "D", "LB", "RT", "BACK+START". */
+ void cyc_binding_hint(const CycBinding *b, char *out, size_t n);
++#ifdef __vita__
++/* PlayStation-glyph display label for a Vita controller binding. */
++void cyc_pad_display_text(int binding, char *out, size_t n);
++#endif
+ 
+ /* One frame of device state. */
+ typedef struct {
+diff --git a/runner/cyc/cyc_mod.c b/runner/cyc/cyc_mod.c
+index 1334507..c8bc40e 100644
+--- a/runner/cyc/cyc_mod.c
++++ b/runner/cyc/cyc_mod.c
+@@ -12,6 +12,9 @@
+ #include "../include/mod_savestate.h"
+ #include "cyc_trace.h"
+ #include "hw_internal.h"
++#ifdef __vita__
++#include "cyc_vita.h"
++#endif
+ #include "../../common/nes_fds.h"
+ 
+ #include <stdio.h>
+@@ -90,25 +93,28 @@ void cyc_mod_clear_rom_read_overrides(void)
+ 
+ bool cyc_background_enabled;
+ uint8_t cyc_background_pipe[4];
+-static uint16_t background_frame[256*240];
++uint16_t cyc_background_frame[256*240];
+ static bool background_registered;
+ /* The captured picture is whole: a frame's last pixel was written, or a save state's record was loaded.  Enabling
+  * the capture, or loading a state saved without it, leaves it unset until the next frame completes: a compositor
+  * then declines (the native picture is shown) instead of drawing over a stale or empty background. */
+-static bool background_valid;
++bool cyc_background_valid;
+ static int save_background(uint8_t *out,int capacity) {
+     if(!cyc_background_enabled)return 0;
+-    const int size=8+(int)sizeof background_frame;
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++#endif
++    const int size=8+(int)sizeof cyc_background_frame;
+     if(capacity<size)return -1;
+     memcpy(out,"BG01",4);memcpy(out+4,cyc_background_pipe,4);
+-    memcpy(out+8,background_frame,sizeof background_frame);return size;
++    memcpy(out+8,cyc_background_frame,sizeof cyc_background_frame);return size;
+ }
+ /* The capture is presentation only, so a state is accepted whether or not it was saved with it: a record this
+  * session does not capture is ignored, and its absence (a state saved before the capture was on) leaves the
+  * background to the next frame (cyc_render_background reports false until then). */
+ static int validate_background(const uint8_t *in,int length) {
+     if(!cyc_background_enabled||length==0)return 1;
+-    if(!in||length!=8+(int)sizeof background_frame||memcmp(in,"BG01",4))return 0;
++    if(!in||length!=8+(int)sizeof cyc_background_frame||memcmp(in,"BG01",4))return 0;
+     for(int i=0;i<4;i++)if(in[4+i]>63)return 0;
+     for(unsigned i=0;i<256*240;i++){uint16_t value;memcpy(&value,in+8+i*2,2);if(value>511)return 0;}
+     return 1;
+@@ -116,11 +122,17 @@ static int validate_background(const uint8_t *in,int length) {
+ static int load_background(const uint8_t *in,int length) {
+     if(!validate_background(in,length))return 0;
+     if(!cyc_background_enabled)return 1;
+-    if(length){memcpy(cyc_background_pipe,in+4,4);memcpy(background_frame,in+8,sizeof background_frame);background_valid=true;}
+-    else background_valid=false;
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++#endif
++    if(length){memcpy(cyc_background_pipe,in+4,4);memcpy(cyc_background_frame,in+8,sizeof cyc_background_frame);cyc_background_valid=true;}
++    else cyc_background_valid=false;
+     return 1;
+ }
+ void cyc_render_capture_background(bool enabled) {
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++#endif
+     if(enabled&&!background_registered){
+         if(!nes_mod_register_savestate_hook("cyc.background",save_background,load_background)||
+            !nes_mod_register_savestate_validator("cyc.background",validate_background)) {
+@@ -128,19 +140,41 @@ void cyc_render_capture_background(bool enabled) {
+         }
+         background_registered=true;
+     }
+-    cyc_background_enabled=enabled;background_valid=false;
+-    memset(cyc_background_pipe,0,sizeof cyc_background_pipe);memset(background_frame,0,sizeof background_frame);
++    cyc_background_enabled=enabled;cyc_background_valid=false;
++    memset(cyc_background_pipe,0,sizeof cyc_background_pipe);memset(cyc_background_frame,0,sizeof cyc_background_frame);
+ }
+ void cyc_render_background_output(unsigned pixel,unsigned emphasis,bool grey) {
+     uint8_t value=cyc_background_pipe[3];if(grey)value&=0x30;
+-    background_frame[pixel]=(uint16_t)(value|(emphasis<<6));
+-    if(pixel==256*240-1)background_valid=true;
++    cyc_background_frame[pixel]=(uint16_t)(value|(emphasis<<6));
++    if(pixel==256*240-1)cyc_background_valid=true;
+ }
+ bool cyc_render_background(uint32_t *out) {
+-    if(!cyc_background_enabled||!background_valid||!out)return false;
+-    for(unsigned i=0;i<256*240;i++)out[i]=hw_palette_argb[background_frame[i]];
++    if(!cyc_background_enabled||!cyc_background_valid||!out)return false;
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++#endif
++    const uint16_t *src = cyc_background_frame;
++    const uint32_t *pal = hw_palette_argb;
++    for(unsigned i=0;i<256*240;i+=4) {
++        out[i]   = pal[src[i]];
++        out[i+1] = pal[src[i+1]];
++        out[i+2] = pal[src[i+2]];
++        out[i+3] = pal[src[i+3]];
++    }
+     return true;
+ }
++void cyc_render_background_row(uint32_t *dst, int y, int nx0, int count) {
++    const uint16_t *src = cyc_background_frame + (size_t)y * 256u + (size_t)nx0;
++    const uint32_t *pal = hw_palette_argb;
++    int i = 0;
++    for (; i + 4 <= count; i += 4) {
++        dst[i]   = pal[src[i]];
++        dst[i+1] = pal[src[i+1]];
++        dst[i+2] = pal[src[i+2]];
++        dst[i+3] = pal[src[i+3]];
++    }
++    for (; i < count; ++i) dst[i] = pal[src[i]];
++}
+ 
+ static CycSnapshot *s_snap;
+ static size_t       s_snap_chr;
+@@ -166,6 +200,9 @@ bool cyc_mod_set_ram_view(uint8_t (*read)(uint16_t,uint16_t,uint8_t),
+     if (!!read != !!write) return false;
+     cyc_cpu_ram_read_policy = read;
+     cyc_cpu_ram_write_policy = write;
++#ifdef __vita__
++    if (g_vita_iv.start) cyc_vita_iv_sync();
++#endif
+     return true;
+ }
+ size_t cyc_mod_prg_offset(uint16_t address) {
+diff --git a/runner/cyc/cyc_ramview.c b/runner/cyc/cyc_ramview.c
+index f00aecb..6006e1e 100644
+--- a/runner/cyc/cyc_ramview.c
++++ b/runner/cyc/cyc_ramview.c
+@@ -147,6 +147,9 @@ void cyc_ramview_power_on(void)
+     watch_byte = NULL;
+     usable_count = 0;
+     memset(hw_code_watch, 0, sizeof(hw_code_watch));
++#ifdef __vita__
++    hw_code_watch_any = false;
++#endif
+     hw_code_write = on_code_write;
+     if (!view_count) {
+         cand_off = (uint32_t *)calloc(HW_CODE_BYTES + 1, sizeof(uint32_t));
+@@ -190,6 +193,9 @@ void cyc_ramview_power_on(void)
+                 watch_byte[wfill[p]] = *b++;
+                 watch[wfill[p]++] = i;
+                 hw_code_watch[p] = 1;
++#ifdef __vita__
++                hw_code_watch_any = true;
++#endif
+             }
+     }
+     free(cfill);
+diff --git a/runner/cyc/cyc_render.c b/runner/cyc/cyc_render.c
+index ca3cde0..4e9b31c 100644
+--- a/runner/cyc/cyc_render.c
++++ b/runner/cyc/cyc_render.c
+@@ -3,13 +3,22 @@
+ 
+ #include "cyc_video.h"
+ #include "hw_internal.h"
++#ifdef __vita__
++#include "cyc_vita.h"
++#endif
+ 
+ #include <string.h>
+ 
+ static CycCompositorFn s_fn;
+ static void           *s_user;
+ static int             s_margin_left = -1, s_margin_right = -1;
++#ifdef __vita__
++static uint32_t        s_canvas_buf[2][CYC_VIDEO_MAX_WIDTH * 240];
++static int             s_canvas_idx;
++#define s_canvas       (s_canvas_buf[s_canvas_idx])
++#else
+ static uint32_t        s_canvas[CYC_VIDEO_MAX_WIDTH * 240];
++#endif
+ static uint64_t        s_generation = 1, s_composed_generation;
+ static int             s_composed_width;
+ static int             s_origin, s_origin_request;
+@@ -91,6 +100,14 @@ uint8_t cyc_render_chr(uint16_t a)
+     return hw_cart.chr[i];
+ }
+ 
++bool cyc_render_chr_direct(const uint8_t **chr, const uint32_t **chr_off)
++{
++    if (!hw_cart.chr || hw_cart.chr_ram || hw_cart.mapper == 5 || hw_cart.chr_ciram) return false;
++    *chr = hw_cart.chr;
++    *chr_off = hw_cart.chr_off;
++    return true;
++}
++
+ uint8_t cyc_render_nametable(uint16_t a)
+ {
+     return ppu.ciram[(a & 0x3FF) | hw_cart_ciram_a10((uint16_t)(0x2000 | (a & 0xFFF)))];
+@@ -114,21 +131,63 @@ uint32_t cyc_render_color_value(uint8_t value)
+ void cyc_render_tile(uint32_t *out, int width, int height, int x, int y, uint16_t pattern, int palette,
+                      unsigned flags, const uint8_t *behind, uint8_t *coverage)
+ {
++    unsigned emphasis = (hw_frame_lines[239].mask >> 5) << 6;
++    const uint8_t *pal_ram = &ppu.palette[(palette * 4) & 31];
++    uint32_t colors[4];
++    colors[1] = hw_palette_argb[(pal_ram[1] & 0x3F) | emphasis];
++    colors[2] = hw_palette_argb[(pal_ram[2] & 0x3F) | emphasis];
++    colors[3] = hw_palette_argb[(pal_ram[3] & 0x3F) | emphasis];
++    const bool hflip = (flags & CYC_TILE_HFLIP) != 0;
++    const bool vflip = (flags & CYC_TILE_VFLIP) != 0;
++    const uint8_t *chk_behind = (flags & CYC_TILE_BEHIND) ? behind : NULL;
++    const uint8_t *chr = NULL;
++    const uint32_t *chr_off = NULL;
++    const bool direct = cyc_render_chr_direct(&chr, &chr_off);
++    const uint8_t *tile_base = NULL;
++    if (direct) {
++        uint16_t a = (uint16_t)(pattern & 0x1FFF);
++        tile_base = chr + (chr_off[a >> 10] | (a & 0x3FF));
++    }
+     for (int r = 0; r < 8; ++r) {
+         int py = y + r;
+         if (py < 0 || py >= height) continue;
+-        int row = (flags & CYC_TILE_VFLIP) ? 7 - r : r;
+-        uint8_t lo = cyc_render_chr((uint16_t)(pattern + row)), hi = cyc_render_chr((uint16_t)(pattern + row + 8));
++        int row = vflip ? 7 - r : r;
++        uint8_t lo, hi;
++        if (tile_base) {
++            lo = tile_base[row];
++            hi = tile_base[row + 8];
++        } else {
++            lo = cyc_render_chr((uint16_t)(pattern + row));
++            hi = cyc_render_chr((uint16_t)(pattern + row + 8));
++        }
++        if (!(lo | hi)) continue;
++        uint32_t *dst_row = out + (size_t)py * (size_t)width;
++        if (x >= 0 && x + 8 <= width && !chk_behind && !coverage) {
++            uint32_t *d = dst_row + x;
++            if (!hflip) {
++                for (int c = 0; c < 8; ++c, lo <<= 1, hi <<= 1) {
++                    int v = ((lo >> 7) & 1) | ((hi >> 6) & 2);
++                    if (v) d[c] = colors[v];
++                }
++            } else {
++                for (int c = 0; c < 8; ++c, lo >>= 1, hi >>= 1) {
++                    int v = (lo & 1) | ((hi & 1) << 1);
++                    if (v) d[c] = colors[v];
++                }
++            }
++            continue;
++        }
++        const uint8_t *beh_row = chk_behind ? chk_behind + (size_t)py * (size_t)width : NULL;
++        uint8_t *cov_row = coverage ? coverage + (size_t)py * (size_t)width : NULL;
+         for (int c = 0; c < 8; ++c) {
+             int px = x + c;
+             if (px < 0 || px >= width) continue;
+-            int bit = (flags & CYC_TILE_HFLIP) ? c : 7 - c;
++            int bit = hflip ? c : 7 - c;
+             int v = ((lo >> bit) & 1) | (((hi >> bit) & 1) << 1);
+             if (!v) continue;
+-            size_t at = (size_t)py * (size_t)width + (size_t)px;
+-            if ((flags & CYC_TILE_BEHIND) && behind && behind[at]) continue;
+-            out[at] = cyc_render_color(palette * 4 + v);
+-            if (coverage) coverage[at] = 1;
++            if (beh_row && beh_row[px]) continue;
++            dst_row[px] = colors[v];
++            if (cov_row) cov_row[px] = 1;
+         }
+     }
+ }
+@@ -136,37 +195,71 @@ void cyc_render_tile(uint32_t *out, int width, int height, int x, int y, uint16_
+ void cyc_render_sprites(uint32_t *out, int width, int height, int native_x0, const uint8_t *bg_opaque,
+                         CycSpritePlaceFn place, void *user)
+ {
++    unsigned emphasis = (hw_frame_lines[239].mask >> 5) << 6;
++    uint32_t spr_colors[4][4];
++    for (int p = 0; p < 4; ++p) {
++        for (int v = 1; v < 4; ++v)
++            spr_colors[p][v] = hw_palette_argb[(ppu.palette[16 + p * 4 + v] & 0x3F) | emphasis];
++    }
++    const uint8_t *chr = NULL;
++    const uint32_t *chr_off = NULL;
++    const bool direct = cyc_render_chr_direct(&chr, &chr_off);
+     for (int slot = 63; slot >= 0; --slot) {
+         const uint8_t *o = &ppu.oam[slot * 4];
+-        int y = o[0] + 1;
+         if (o[0] >= 0xEF) continue;
+-        bool tall = cyc_render_line_sprite16(y < 240 ? y : 239);
+-        uint8_t mask = cyc_render_line_mask(y < 240 ? y : 239);
+-        if (!(mask & 0x10)) continue;
++        int y = o[0] + 1;
++        int ly = y < 240 ? y : 239;
++        const CycLine *l0 = &hw_frame_lines[ly];
++        if (!(l0->mask & 0x10)) continue;
++        bool tall = (l0->ctrl & 0x20) != 0;
+         int x = o[3], ox = native_x0 + x;
+         if (place && !place(slot, x, y, &ox, user)) continue;
+-        uint16_t table = cyc_render_line_sprite_table(y < 240 ? y : 239);
++        uint16_t table = (l0->ctrl & 0x08) ? 0x1000 : 0;
+         unsigned attr = o[2];
++        const uint32_t *colors = spr_colors[attr & 3];
++        const bool hflip = (attr & 0x40) != 0;
++        const bool vflip = (attr & 0x80) != 0;
++        const bool behind = (attr & 0x20) != 0 && bg_opaque != NULL;
+         int rows = tall ? 16 : 8;
++        const uint8_t *tile8_base = NULL;
++        if (direct && !tall) {
++            uint16_t a = (uint16_t)((table + o[1] * 16) & 0x1FFF);
++            tile8_base = chr + (chr_off[a >> 10] | (a & 0x3FF));
++        }
+         for (int r = 0; r < rows; ++r) {
+             int py = y + r;
+             if (py < 0 || py >= height || py >= 240) continue;
+-            int row = (attr & 0x80) ? rows - 1 - r : r;
+-            uint16_t pattern = tall ? (uint16_t)(((o[1] & 1) ? 0x1000 : 0) + (o[1] & 0xFE) * 16 + (row >= 8 ? 16 : 0))
+-                                    : (uint16_t)(table + o[1] * 16);
+-            uint8_t lo = cyc_render_chr((uint16_t)(pattern + (row & 7)));
+-            uint8_t hi = cyc_render_chr((uint16_t)(pattern + (row & 7) + 8));
++            int row = vflip ? rows - 1 - r : r;
++            uint8_t lo, hi;
++            if (tile8_base) {
++                lo = tile8_base[row];
++                hi = tile8_base[row + 8];
++            } else {
++                uint16_t pattern = tall ? (uint16_t)(((o[1] & 1) ? 0x1000 : 0) + (o[1] & 0xFE) * 16 + (row >= 8 ? 16 : 0))
++                                        : (uint16_t)(table + o[1] * 16);
++                if (direct) {
++                    uint16_t a = (uint16_t)((pattern + (row & 7)) & 0x1FFF);
++                    const uint8_t *cp = chr + (chr_off[a >> 10] | (a & 0x3FF));
++                    lo = cp[0]; hi = cp[8];
++                } else {
++                    lo = cyc_render_chr((uint16_t)(pattern + (row & 7)));
++                    hi = cyc_render_chr((uint16_t)(pattern + (row & 7) + 8));
++                }
++            }
++            if (!(lo | hi)) continue;
++            const bool clip_left = x < 8 && !(hw_frame_lines[py].mask & 0x04);
++            uint32_t *dst_row = out + (size_t)py * (size_t)width;
++            const uint8_t *beh_row = behind ? bg_opaque + (size_t)py * (size_t)width : NULL;
+             for (int c = 0; c < 8; ++c) {
+                 int px = ox + c;
+                 if (px < 0 || px >= width) continue;
+                 /* the left-column clip is in native columns */
+-                if (x + c < 8 && !(cyc_render_line_mask(py) & 0x04) && px - native_x0 == x + c) continue;
+-                int bit = (attr & 0x40) ? c : 7 - c;
++                if (clip_left && x + c < 8 && px - native_x0 == x + c) continue;
++                int bit = hflip ? c : 7 - c;
+                 int v = ((lo >> bit) & 1) | (((hi >> bit) & 1) << 1);
+                 if (!v) continue;
+-                size_t at = (size_t)py * (size_t)width + (size_t)px;
+-                if ((attr & 0x20) && bg_opaque && bg_opaque[at]) continue;
+-                out[at] = cyc_render_color(16 + (attr & 3) * 4 + v);
++                if (beh_row && beh_row[px]) continue;
++                dst_row[px] = colors[v];
+             }
+         }
+     }
+@@ -176,12 +269,15 @@ void cyc_render_sprites(uint32_t *out, int width, int height, int native_x0, con
+ 
+ const uint32_t *cyc_render_present(int *width, int *height)
+ {
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++#endif
+     int w = cyc_video_width();
+     *height = 240;
+     if (w <= 256) {
+         *width = 256;
+-        const uint32_t *native = cyc_frame_argb();
+         if (!s_stock_compositing || !s_fn) {
++            const uint32_t *native = cyc_frame_argb();
+             if (s_composed_generation != s_generation || s_composed_width != 256) {
+                 s_stats.native++;
+                 s_composed_generation = s_generation;
+@@ -192,10 +288,25 @@ const uint32_t *cyc_render_present(int *width, int *height)
+         }
+         /* stock-width compositing: composed once per frame like a wide picture; origin 0, no margins */
+         if (s_composed_generation == s_generation && s_composed_width == 256)
+-            return s_stock_painted ? s_canvas : native;
++            return s_stock_painted ? s_canvas : cyc_frame_argb();
++#ifdef __vita__
++        s_canvas_idx ^= 1;
++        const uint32_t *native = (cyc_background_enabled && cyc_background_valid) ? NULL : cyc_frame_argb();
++        if (!native) {
++            s_origin_requested = false;
++            s_stock_painted = s_fn(s_canvas, 256, 240, 0, NULL, s_user) != 0;
++            if (!s_stock_painted) native = cyc_frame_argb();
++        } else {
++            for (int i = 0; i < 256 * 240; ++i) s_canvas[i] = 0xFF000000u;
++            s_origin_requested = false;
++            s_stock_painted = s_fn(s_canvas, 256, 240, 0, native, s_user) != 0;
++        }
++#else
++        const uint32_t *native = cyc_frame_argb();
+         for (int i = 0; i < 256 * 240; ++i) s_canvas[i] = 0xFF000000u;
+         s_origin_requested = false;
+         s_stock_painted = s_fn(s_canvas, 256, 240, 0, native, s_user) != 0;
++#endif
+         s_origin = 0;
+         if (s_stock_painted) s_stats.composed++;
+         else s_stats.native++;
+@@ -205,8 +316,31 @@ const uint32_t *cyc_render_present(int *width, int *height)
+     }
+     *width = w;
+     if (s_composed_generation == s_generation && s_composed_width == w) return s_canvas;
+-    const uint32_t *native = cyc_frame_argb();
+     int x0 = (w - 256) / 2;
++#ifdef __vita__
++    s_canvas_idx ^= 1;
++    const uint32_t *native = NULL;
++    s_origin_requested = false;
++    int painted = 0;
++    if (s_fn && cyc_background_enabled && cyc_background_valid) {
++        painted = s_fn(s_canvas, w, 240, x0, NULL, s_user);
++    } else {
++        native = cyc_frame_argb();
++        for (int i = 0; i < w * 240; ++i) s_canvas[i] = 0xFF000000u;
++        painted = s_fn ? s_fn(s_canvas, w, 240, x0, native, s_user) : 0;
++    }
++    s_origin = x0;
++    if (!painted) {
++        if (!native) native = cyc_frame_argb();
++        for (int y = 0; y < 240; ++y) {
++            uint32_t *row = &s_canvas[y * w];
++            for (int x = 0; x < x0; ++x) row[x] = 0xFF000000u;
++            memcpy(row + x0, &native[y * 256], 256 * sizeof(uint32_t));
++            for (int x = x0 + 256; x < w; ++x) row[x] = 0xFF000000u;
++        }
++        s_stats.pillarboxed++;
++#else
++    const uint32_t *native = cyc_frame_argb();
+     for (int i = 0; i < w * 240; ++i) s_canvas[i] = 0xFF000000u;
+     s_origin_requested = false;
+     int painted = s_fn ? s_fn(s_canvas, w, 240, x0, native, s_user) : 0;
+@@ -214,6 +348,7 @@ const uint32_t *cyc_render_present(int *width, int *height)
+     if (!painted) {
+         for (int y = 0; y < 240; ++y) memcpy(&s_canvas[y * w + x0], &native[y * 256], 256 * sizeof(uint32_t));
+         s_stats.pillarboxed++;
++#endif
+     } else {
+         s_stats.composed++;
+         if (s_origin_requested) s_origin = s_origin_request;
+diff --git a/runner/cyc/cyc_render.h b/runner/cyc/cyc_render.h
+index a7914b0..e598578 100644
+--- a/runner/cyc/cyc_render.h
++++ b/runner/cyc/cyc_render.h
+@@ -79,7 +79,10 @@ void cyc_render_capture_background(bool enabled);
+ bool cyc_render_background(uint32_t *out); /* 256x240 ARGB, false if disabled */
+ extern bool cyc_background_enabled;
+ extern uint8_t cyc_background_pipe[4];
++extern uint16_t cyc_background_frame[256 * 240];
++extern bool cyc_background_valid;
+ void cyc_render_background_output(unsigned pixel, unsigned emphasis, bool grey);
++void cyc_render_background_row(uint32_t *dst, int y, int nx0, int count);
+ 
+ /* ---- what the frame used ---- */
+ /* The background's X at native column 0 of visible line y, 0-511 across the
+@@ -96,6 +99,7 @@ uint8_t cyc_render_line_mask(int y);
+ 
+ const uint8_t *cyc_render_oam(void);              /* 256 bytes */
+ uint8_t  cyc_render_chr(uint16_t ppu_addr);       /* $0000-$1FFF */
++bool     cyc_render_chr_direct(const uint8_t **chr, const uint32_t **chr_off);
+ uint8_t  cyc_render_nametable(uint16_t ppu_addr); /* $2000-$2FFF */
+ uint8_t  cyc_render_palette(int entry);           /* palette RAM $3F00 + entry (0-31), 6 bits */
+ /* A palette RAM entry as ARGB, with the emphasis the picture's last line had. */
+diff --git a/runner/cyc/cyc_replay.c b/runner/cyc/cyc_replay.c
+index 73a4dd5..592ea67 100644
+--- a/runner/cyc/cyc_replay.c
++++ b/runner/cyc/cyc_replay.c
+@@ -85,6 +85,9 @@ bool cyc_replay_report(const uint32_t *pixels, unsigned width, unsigned height,
+ #include "cyc_state.h"
+ #include "cyc_trace.h"
+ #include "cyc_video.h"
++#ifdef __vita__
++#include "cyc_vita.h"
++#endif
+ 
+ #ifdef _WIN32
+ #include <process.h>
+@@ -221,6 +224,10 @@ static void on_drive(char action, unsigned side)
+ static bool choose_directory(char *out, size_t n)
+ {
+     char tmp[1300];
++#ifdef __vita__
++    cyc_vita_data_path(tmp, sizeof(tmp), "diagnostics");
++    return recomp_diag_prepare_folder(tmp, out, n);
++#else
+     if (recomp_diag_getenv("NESRECOMP_REPLAY_DIR", tmp, sizeof(tmp))) return recomp_diag_prepare_folder(tmp, out, n);
+     if (recomp_diag_getenv("NESRECOMP_DIAGNOSTICS_DIR", tmp, sizeof(tmp)) && recomp_diag_prepare_folder(tmp, out, n))
+         return true;
+@@ -240,6 +247,7 @@ static bool choose_directory(char *out, size_t n)
+         if (ok) return true;
+     }
+     return false;
++#endif
+ }
+ 
+ static char s_config_path[1100];
+@@ -249,11 +257,19 @@ static bool start_recorder(void);
+ 
+ bool cyc_replay_init(const char *title)
+ {
++#ifdef __vita__
++    const char *on = getenv("NESRECOMP_REPLAY_RECORD");
++    if (!on || *on != '1') {
++        cyc_diagnostics_note("[replay] recording off by default on PS Vita");
++        return false;
++    }
++#else
+     const char *off = getenv("NESRECOMP_REPLAY_RECORD");
+     if (off && *off == '0') {
+         cyc_diagnostics_note("[replay] recording off (NESRECOMP_REPLAY_RECORD=0)");
+         return false;
+     }
++#endif
+     memset(&S, 0, sizeof(S));
+     S.segment_frames = CYC_REPLAY_SEGMENT_FRAMES;
+     S.limit = CYC_REPLAY_HISTORY_BYTES;
+diff --git a/runner/cyc/cyc_replay.h b/runner/cyc/cyc_replay.h
+index 4ee5dc4..8f72f98 100644
+--- a/runner/cyc/cyc_replay.h
++++ b/runner/cyc/cyc_replay.h
+@@ -76,9 +76,15 @@ extern "C" {
+ #endif
+ 
+ #define CYC_REPLAY_SEGMENT_FRAMES 600
++#ifdef __vita__
++#define CYC_REPLAY_SEGMENTS       30
++#define CYC_REPLAY_HISTORY_BYTES  (16u * 1024u * 1024u)
++#define CYC_REPLAY_QUEUE_BYTES    (2u * 1024u * 1024u)
++#else
+ #define CYC_REPLAY_SEGMENTS       360
+ #define CYC_REPLAY_HISTORY_BYTES  (256u * 1024u * 1024u)
+ #define CYC_REPLAY_QUEUE_BYTES    (16u * 1024u * 1024u)
++#endif
+ 
+ /* CYC_EV_REPLAY addr codes (cyc_ring.h): value = segment, length = frame. */
+ enum {
+diff --git a/runner/cyc/cyc_save.inc b/runner/cyc/cyc_save.inc
+index 952ab76..80e5a44 100644
+--- a/runner/cyc/cyc_save.inc
++++ b/runner/cyc/cyc_save.inc
+@@ -95,9 +95,14 @@ static bool save_write(const char *path, unsigned region)
+ static bool default_save_path(const char *image_path, const char *extension, char *out, size_t cap)
+ {
+     char dir[900] = ".";
+-#ifdef _WIN32
++#ifdef __vita__
++    snprintf(dir, sizeof(dir), "%s", cyc_vita_data_dir());
++#elif defined(_WIN32)
+     DWORD n = GetModuleFileNameA(NULL, dir, sizeof(dir));
+     if (n == 0 || n >= sizeof(dir)) strcpy(dir, ".");
++    char *cut = strrchr(dir, '/'), *bcut = strrchr(dir, '\\');
++    if (bcut > cut) cut = bcut;
++    if (cut) *cut = 0;
+ #else
+     /* The executable lives inside a read-only mount when launched through
+      * AppImage. Keep saves beside the outer image. */
+@@ -108,10 +113,10 @@ static bool default_save_path(const char *image_path, const char *extension, cha
+         ssize_t n = readlink("/proc/self/exe", dir, sizeof(dir) - 1);
+         if (n > 0) dir[n] = 0; else strcpy(dir, ".");
+     }
+-#endif
+     char *cut = strrchr(dir, '/'), *bcut = strrchr(dir, '\\');
+     if (bcut > cut) cut = bcut;
+     if (cut) *cut = 0;
++#endif
+     const char *base = image_path, *s1 = strrchr(image_path, '/'), *s2 = strrchr(image_path, '\\');
+     if (s1 && s1 + 1 > base) base = s1 + 1;
+     if (s2 && s2 + 1 > base) base = s2 + 1;
+diff --git a/runner/cyc/cyc_sdl.c b/runner/cyc/cyc_sdl.c
+index 78ba82a..48ce4f4 100644
+--- a/runner/cyc/cyc_sdl.c
++++ b/runner/cyc/cyc_sdl.c
+@@ -82,6 +82,11 @@
+ #endif
+ #include "cyc_tcp.h"
+ #include "cyc_video.h"
++#ifdef __vita__
++#include "cyc_vita.h"
++#include <psp2/kernel/cpu.h>
++#include <psp2/kernel/threadmgr.h>
++#endif
+ #include "cyc_window_geometry.h"
+ #include "recomp_audio.h"
+ #include "retro_presentation/png.h"
+@@ -196,11 +201,15 @@ static bool looks_fds(const char *path)
+ /* <exe dir>/<name>: the directory config.ini is in. */
+ static void exe_path(char *out, size_t n, const char *name)
+ {
++#ifdef __vita__
++    cyc_vita_data_path(out, n, name);
++#else
+     snprintf(out, n, "%s", cyc_settings_default_path());
+     char *cut = strrchr(out, '/'), *bcut = strrchr(out, '\\');
+     if (bcut > cut) cut = bcut;
+     if (cut) snprintf(cut + 1, n - (size_t)(cut + 1 - out), "%s", name);
+     else snprintf(out, n, "%s", name);
++#endif
+ }
+ 
+ int cyc_sdl_prelaunch(const char **rom_path, const char *cli_bios, NesFdsHleAsk *saved_hle,
+@@ -210,7 +219,28 @@ int cyc_sdl_prelaunch(const char **rom_path, const char *cli_bios, NesFdsHleAsk
+     if (!s_set_path[0]) snprintf(s_set_path, sizeof(s_set_path), "%s", cyc_settings_default_path());
+     cyc_settings_default(&s_set);
+     if (s_extras) cyc_bindings_profile(&s_set.bind, s_extras->input_profile);
++#ifdef __vita__
++    s_set.vita_perf_version = 0;
++#endif
+     bool had_config = cyc_settings_load(&s_set, s_set_path, stderr, &GAME_KEYS);
++#ifdef __vita__
++    if (!had_config) {
++        s_set.vita_perf_version = 3;
++    } else if (s_set.vita_perf_version < 3) {
++        /* Migrate early Vita configs to the clean release defaults:
++         * no GXM sharp target, rewind off, ReduceSlowdown on, PerfHud off. */
++        if (s_set.vita_perf_version < 1) {
++            s_set.sharp_filter = 0;
++            s_set.rewind_enabled = 0;
++        }
++        if (s_set.vita_perf_version < 2 && s_extras && s_extras->load_setting) {
++            s_extras->load_setting(s_extras->ctx, "ReduceSlowdown", "1");
++        }
++        s_set.vita_perf_hud = 0;
++        s_set.vita_perf_version = 3;
++        save_settings();
++    }
++#endif
+     if (s_extras) cyc_settings_profile(&s_set, s_extras->input_profile);
+     /* Preserve legacy Zapper choices without modifying the old keybind file. */
+     CycSettings legacy;
+@@ -236,7 +266,7 @@ int cyc_sdl_prelaunch(const char **rom_path, const char *cli_bios, NesFdsHleAsk
+         cyc_sdl_error_box("Mods", err);
+         return 2;
+     }
+-#ifdef CYC_WITH_RECOMP_UI
++#if defined(CYC_WITH_RECOMP_UI) && !defined(__vita__)
+     const char *no = getenv("NESRECOMP_NO_LAUNCHER");
+     extern bool cyc_sdl_force_launcher;
+     if (cyc_sdl_force_launcher || (!(no && *no && *no != '0') && !s_set.skip_launcher)) {
+@@ -271,12 +301,17 @@ int cyc_sdl_prelaunch(const char **rom_path, const char *cli_bios, NesFdsHleAsk
+ bool cyc_sdl_error_box(const char *title, const char *text)
+ {
+     cyc_diagnostics_note("error title=%s text=%s", title, text);
++#ifdef __vita__
++    cyc_vita_missing_rom_screen(title, text);
++    return true;
++#else
+     /* Never on a hidden or offscreen window (the native box would still reach
+      * the desktop). */
+     const char *drv = getenv("SDL_VIDEODRIVER");
+     if (s_hidden || (drv && (!strcmp(drv, "dummy") || !strcmp(drv, "offscreen")))) return false;
+     /* SDL_ShowSimpleMessageBox needs no SDL_Init. */
+     return SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, text, NULL) == 0;
++#endif
+ }
+ 
+ /* ---- the window ---- */
+@@ -341,6 +376,13 @@ static void audio_reset_locked(void)
+ static void SDLCALL audio_callback(void *user, Uint8 *stream, int bytes)
+ {
+     (void)user;
++#ifdef __vita__
++    static bool s_audio_pinned = false;
++    if (!s_audio_pinned) {
++        s_audio_pinned = true;
++        sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
++    }
++#endif
+     int16_t *out = (int16_t *)stream;
+     const int frames = bytes / (int)sizeof(int16_t);
+     if (!s_audio_bridge || !s_audio_fed) {
+@@ -371,8 +413,40 @@ static void audio_push(const int16_t *pcm, size_t n)
+  * loaded state): everything the bridge holds is dropped, the device plays
+  * silence, and the next push starts from an empty bridge, so nothing produced
+  * before this point is ever heard (releasing fast forward plays only new audio). */
++#ifdef __vita__
++typedef struct {
++    int16_t pcm[4096];
++    size_t  n;
++    int     volume;
++    bool    heard, replay;
++} VitaAudioJob;
++static VitaAudioJob s_vita_aud_job;
++static bool s_vita_aud_queued;
++
++static void vita_audio_push_job(void *arg)
++{
++    VitaAudioJob *j = (VitaAudioJob *)arg;
++    cyc_session_audio_mix(j->pcm, j->n, (unsigned)s_audio_rate);
++    if (j->replay || !j->heard) return;
++    if (j->volume < 100)
++        for (size_t i = 0; i < j->n; ++i) j->pcm[i] = (int16_t)(j->pcm[i] * j->volume / 100);
++    audio_push(j->pcm, j->n);
++}
++
++static void vita_audio_flush(void)
++{
++    if (s_vita_aud_queued) {
++        cyc_vita_worker_wait(0);
++        s_vita_aud_queued = false;
++    }
++}
++#endif
++
+ static void audio_silence(void)
+ {
++#ifdef __vita__
++    vita_audio_flush();
++#endif
+     if (!s_audio_dev || !s_audio_bridge) return;
+     SDL_LockAudioDevice(s_audio_dev);
+     if (s_audio_fed) audio_reset_locked();
+@@ -526,9 +600,13 @@ static void state_slot(char *out, size_t n)
+     char *dot = strrchr(stem, '.');
+     if (dot && dot != stem) *dot = 0;
+     char dir[1100];
++#ifdef __vita__
++    cyc_vita_data_path(dir, sizeof(dir), "saves");
++#else
+     char *base_path = SDL_GetBasePath();
+     if (base_path) { snprintf(dir, sizeof(dir), "%ssaves", base_path); SDL_free(base_path); }
+     else exe_path(dir, sizeof(dir), "saves");
++#endif
+     make_dir(dir);
+     snprintf(out, n, "%s/%s.%s", dir, stem, s_fds ? "state" : "cycstate");
+ }
+@@ -658,6 +736,11 @@ static void apply_settings(void)
+         }
+     }
+     if (!s_win) return;
++#ifdef __vita__
++    extern bool g_vita_perf_hud_on;
++    g_vita_perf_hud_on = s_set.vita_perf_hud != 0;
++    s_set.bind.left_stick_dpad_off = !s_set.vita_left_stick_dpad;
++#else
+     Uint32 fs = s_set.fullscreen == 1 ? SDL_WINDOW_FULLSCREEN_DESKTOP : s_set.fullscreen == 2 ? SDL_WINDOW_FULLSCREEN : 0;
+     bool fs_changed = (SDL_GetWindowFlags(s_win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != fs;
+     if (fs_changed)
+@@ -676,6 +759,7 @@ static void apply_settings(void)
+             s_window_h = wh;
+         }
+     }
++#endif
+     SDL_RenderSetLogicalSize(s_ren, s_tex_w, logical_h());
+     apply_picture_scale();
+     rp_sdl2_set_linear(s_pres, picture_linear());
+@@ -685,7 +769,11 @@ static bool ensure_texture(int w, int h)
+ {
+     if (s_pres && s_tex_ok && w == s_tex_w && h == s_tex_h) return true;
+     if (s_pres) s_tex_ok = rp_sdl2_resize(s_pres, w, h) != 0;
++#ifdef __vita__
++    else s_tex_ok = (s_pres = rp_sdl2_create(s_ren, SDL_PIXELFORMAT_RGB565, w, h, picture_linear())) != NULL;
++#else
+     else s_tex_ok = (s_pres = rp_sdl2_create(s_ren, SDL_PIXELFORMAT_ARGB8888, w, h, picture_linear())) != NULL;
++#endif
+     s_tex_w = w;
+     s_tex_h = h;
+     SDL_RenderSetLogicalSize(s_ren, s_tex_w, logical_h());
+@@ -1634,6 +1722,9 @@ static void present_shot(long frame)
+  * must use a snapshot too, rather than inspecting the live input device. */
+ static bool s_emu_frame_active;
+ static CycZapperState s_present_zapper;
++#ifdef __vita__
++static Uint64 s_vita_pic_acc, s_vita_upl_acc;
++#endif
+ 
+ static void show(bool loading, const char *toast_title, const char *toast_body)
+ {
+@@ -1660,7 +1751,15 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
+         }
+     }
+ #endif
+-    if(!gpu_texture)pic=picture(&w,&h);
++    if(!gpu_texture) {
++#ifdef __vita__
++        Uint64 t_pic = SDL_GetPerformanceCounter();
++#endif
++        pic=picture(&w,&h);
++#ifdef __vita__
++        s_vita_pic_acc += SDL_GetPerformanceCounter() - t_pic;
++#endif
++    }
+ #ifdef CYC_WITH_RECOMP_UI
+     /* The rewind/save-state preview is downscaled only when something will
+      * keep it: a rewind capture refreshes it just before the snapshot (frame
+@@ -1694,7 +1793,15 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
+     (void)toast_title;
+     (void)toast_body;
+ #endif
+-    if(!gpu_texture)rp_sdl2_upload(s_pres, pic, w * 4);
++    if(!gpu_texture) {
++#ifdef __vita__
++        Uint64 t_upl = SDL_GetPerformanceCounter();
++#endif
++        rp_sdl2_upload(s_pres, pic, w * 4);
++#ifdef __vita__
++        s_vita_upl_acc += SDL_GetPerformanceCounter() - t_upl;
++#endif
++    }
+     SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 255);
+     SDL_RenderClear(s_ren);
+     SDL_Rect dst = { 0, 0, w, h };
+@@ -1743,6 +1850,50 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
+     (void)loading;
+ #endif
+     cyc_chat_draw(s_ren);                                       /* live chat (cyc_chat.h), under the menu */
++#ifdef __vita__
++    if (s_set.vita_perf_hud && !menu_open()) {
++        extern char g_vita_perf_line[128];
++        if (g_vita_perf_line[0]) {
++            static char s_cached_line[128];
++            static SDL_Rect s_hud_rects[1024];
++            static int s_hud_rect_count = 0;
++            static SDL_Rect s_hud_bg = { 4, 4, 0, 18 };
++            if (strcmp(s_cached_line, g_vita_perf_line) != 0) {
++                snprintf(s_cached_line, sizeof(s_cached_line), "%s", g_vita_perf_line);
++                int len = (int)strlen(s_cached_line);
++                const int scale = 2;
++                s_hud_bg.w = len * 4 * scale + 8;
++                s_hud_bg.h = 5 * scale + 8;
++                s_hud_rect_count = 0;
++                int tx = 8, ty = 8;
++                for (const char *p = s_cached_line; *p; ++p, tx += 4 * scale) {
++                    const uint8_t *g = cyc_overlay_glyph(*p);
++                    if (!g) continue;
++                    for (int r = 0; r < 5; ++r)
++                        for (int c = 0; c < 3; ++c)
++                            if ((g[r] & (4 >> c)) && s_hud_rect_count < 1024) {
++                                s_hud_rects[s_hud_rect_count++] =
++                                    (SDL_Rect){ tx + c * scale, ty + r * scale, scale, scale };
++                            }
++                }
++            }
++            int lw = 0, lh = 0;
++            SDL_Rect vp;
++            SDL_RenderGetLogicalSize(s_ren, &lw, &lh);
++            SDL_RenderGetViewport(s_ren, &vp);
++            SDL_RenderSetLogicalSize(s_ren, 0, 0);
++            SDL_RenderSetViewport(s_ren, NULL);
++            SDL_SetRenderDrawBlendMode(s_ren, SDL_BLENDMODE_BLEND);
++            SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 170);
++            SDL_RenderFillRect(s_ren, &s_hud_bg);
++            SDL_SetRenderDrawColor(s_ren, 120, 255, 140, 255);
++            if (s_hud_rect_count > 0) SDL_RenderFillRects(s_ren, s_hud_rects, s_hud_rect_count);
++            SDL_SetRenderDrawBlendMode(s_ren, SDL_BLENDMODE_NONE);
++            SDL_RenderSetLogicalSize(s_ren, lw, lh);
++            SDL_RenderSetViewport(s_ren, &vp);
++        }
++    }
++#endif
+ #ifdef CYC_WITH_RECOMP_UI
+     cyc_ui_render();
+ #endif
+@@ -1931,6 +2082,11 @@ int cyc_sdl_main(const char *title_in, int scale)
+     char *dot = strrchr(title, '.');
+     if (dot && dot != title && base != title_in) *dot = 0;
+     SDL_SetMainReady();
++#ifdef __vita__
++    /* Let Vita front touchscreen interact directly with the in-game ImGui menu. */
++    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
++    SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
++#endif
+     /* A hidden window never has the keyboard focus, and SDL drops controller
+      * input for an unfocused application unless told otherwise. */
+     if (s_hidden) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+@@ -1956,6 +2112,10 @@ int cyc_sdl_main(const char *title_in, int scale)
+     if (scale > 0) s_set.window_scale = scale;
+     s_fds = cyc_is_fds();
+     s_set.bind.shortcut_off = s_fds ? 0u : (1u << CYC_SC_DISK);
++#ifdef __vita__
++    s_set.bind.shortcut_off |= (1u << CYC_SC_FULLSCREEN);
++    s_set.bind.left_stick_dpad_off = !s_set.vita_left_stick_dpad;
++#endif
+ #ifdef CYC_DEV_UI
+     s_bar = s_fds;
+ #endif
+@@ -1969,11 +2129,19 @@ int cyc_sdl_main(const char *title_in, int scale)
+     s_tex_w = w;
+     s_tex_h = h;
+     int win_w, win_h;
++#ifdef __vita__
++    win_w = 960;
++    win_h = 544;
++    s_window_w = win_w;
++    s_window_h = win_h;
++    s_win = SDL_CreateWindow(title, 0, 0, win_w, win_h, SDL_WINDOW_FULLSCREEN_DESKTOP);
++#else
+     window_size(0, &win_w, &win_h);             /* centred windows open on the first display */
+     s_window_w = win_w;
+     s_window_h = win_h;
+     s_win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
+                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (s_hidden ? SDL_WINDOW_HIDDEN : 0));
++#endif
+     s_ren = NULL;
+     if (!create_renderer() || !ensure_texture(w, h)) {
+         char message[700]; snprintf(message, sizeof(message), "Could not create the game window or renderer: %s", SDL_GetError());
+@@ -2038,6 +2206,10 @@ int cyc_sdl_main(const char *title_in, int scale)
+         bridge.channels = 1;
+         bridge.source_rate = machine_rate;
+         bridge.host_rate = have.freq;
++#ifdef __vita__
++        bridge.taps = 16;
++        bridge.stretch_enable = 0;
++#endif
+         s_audio_bridge = recomp_audio_create(&bridge);
+         if (!s_audio_bridge) {
+             cyc_diagnostics_error("audio bridge: cannot start for %d -> %d Hz (continuing without sound)\n",
+@@ -2084,6 +2256,10 @@ int cyc_sdl_main(const char *title_in, int scale)
+     uint64_t native_mark = cyc_run_native_cycles;
+     uint64_t cycles_mark = cyc_cycle_count();
+     int frames = 0, shot = 0;
++#ifdef __vita__
++    int vita_pres_frames = 0;
++    Uint64 vita_emu_acc = 0, vita_ext_acc = 0, vita_aud_acc = 0, vita_drw_acc = 0, vita_prs_acc = 0;
++#endif
+     long loops = 0;
+     bool prev[CYC_SC_COUNT] = { false };
+     bool hold_input = false;     /* after the menu closes: until every key is up */
+@@ -2109,6 +2285,13 @@ int cyc_sdl_main(const char *title_in, int scale)
+                 continue;
+ #ifdef CYC_WITH_RECOMP_UI
+             cyc_ui_process_event(&ev);
++#ifdef __vita__
++            if (cyc_ui_vita_capturing()) {
++                cyc_ui_vita_capture_event(&ev);
++                if (ev.type == SDL_QUIT) s_running = false;
++                continue;
++            }
++#endif
+ #endif
+             if (ev.type == SDL_CONTROLLERDEVICEREMOVED ||
+                 (!open && !s_review_paused && (!s_pause_unfocused || s_hidden || (SDL_GetWindowFlags(s_win) & SDL_WINDOW_INPUT_FOCUS)))) {
+@@ -2162,8 +2345,60 @@ int cyc_sdl_main(const char *title_in, int scale)
+         /* the actions */
+         CycInputFrame in;
+         CycInputState st;
++#ifdef __vita__
++        s_set.bind.left_stick_dpad_off = !s_set.vita_left_stick_dpad;
++#endif
+         read_frame(&in);
+         cyc_input_eval(&s_set.bind, &in, &st);
++#ifdef __vita__
++        /* Vita-specific analog right stick + front/rear touch panel bindings. */
++        if (in.pad_count > 0) {
++            int dz = s_set.bind.deadzone[0] < 5 ? 5 : s_set.bind.deadzone[0] > 95 ? 95 : s_set.bind.deadzone[0];
++            int th = dz * 32767 / 100;
++            int rx = in.pad_axes[0][SDL_CONTROLLER_AXIS_RIGHTX];
++            int ry = in.pad_axes[0][SDL_CONTROLLER_AXIS_RIGHTY];
++            if (s_set.vita_right_stick_mode == 1) {
++                if (rx <= -th) st.game_buttons[0] |= CYC_GAME_L;
++                if (rx >= th)  st.game_buttons[0] |= CYC_GAME_R;
++            } else if (s_set.vita_right_stick_mode == 2) {
++                if (rx <= -th) st.shortcut[CYC_SC_REWIND] = true;
++                if (rx >= th)  st.shortcut[CYC_SC_FAST_FORWARD] = true;
++            } else if (s_set.vita_right_stick_mode == 3) {
++                uint8_t rdir = 0;
++                if (ry <= -th) rdir |= 0x08;
++                if (ry >= th)  rdir |= 0x04;
++                if (rx <= -th) rdir |= 0x02;
++                if (rx >= th)  rdir |= 0x01;
++                if ((rdir & 0x0C) == 0x0C) rdir &= (uint8_t)~0x0C;
++                if ((rdir & 0x03) == 0x03) rdir &= (uint8_t)~0x03;
++                st.buttons[0] |= rdir;
++            }
++        }
++        {
++            static bool s_prev_front_corner = false;
++            CycVitaTouchState vt;
++            cyc_vita_poll_touch(&vt);
++            if (s_set.vita_front_touch_menu && vt.front_top_right && !s_prev_front_corner && !cyc_ui_vita_capturing())
++                st.shortcut[CYC_SC_MENU] = true;
++            s_prev_front_corner = vt.front_top_right;
++
++            const int rear_actions[2] = { s_set.vita_rear_touch_left, s_set.vita_rear_touch_right };
++            const bool rear_down[2] = { vt.rear_left, vt.rear_right };
++            for (int r = 0; r < 2; ++r) {
++                if (!rear_down[r]) continue;
++                switch (rear_actions[r]) {
++                case 1: st.shortcut[CYC_SC_STATE_MENU] = true; break;
++                case 2: st.shortcut[CYC_SC_REWIND] = true; break;
++                case 3: st.shortcut[CYC_SC_FAST_FORWARD] = true; break;
++                case 4: st.shortcut[CYC_SC_MENU] = true; break;
++                case 5: st.game_buttons[0] |= CYC_GAME_L; break;
++                case 6: st.game_buttons[0] |= CYC_GAME_R; break;
++                case 7: st.shortcut[CYC_SC_SCREENSHOT] = true; break;
++                default: break;
++                }
++            }
++        }
++#endif
+         for (int p = 0; p < CYC_INPUT_PLAYERS; ++p)            /* TCP-held actions */
+             for (int b = 0; b < CYC_INPUT_BUTTONS; ++b)
+                 if (s_act_hold[p][b]) st.buttons[p] |= (uint8_t)(0x80 >> b);
+@@ -2177,6 +2412,12 @@ int cyc_sdl_main(const char *title_in, int scale)
+             edge[i] = st.shortcut[i] && !prev[i];
+             prev[i] = st.shortcut[i];
+         }
++#if defined(__vita__) && defined(CYC_WITH_RECOMP_UI)
++        if (cyc_ui_vita_capturing()) {
++            memset(edge, 0, sizeof(edge));
++            memset(st.shortcut, 0, sizeof(st.shortcut));
++        }
++#endif
+         uint64_t now = now_ms();
+         if (edge[CYC_SC_MENU] && s_have_menu && !(open && !menu_open())) {
+ #ifdef CYC_WITH_RECOMP_UI
+@@ -2199,11 +2440,19 @@ int cyc_sdl_main(const char *title_in, int scale)
+         }
+ #endif
+         if (edge[CYC_SC_SCREENSHOT]) {
+-            char name[64];
++            char name[256];
+             int pw, ph;
+             const uint32_t *pic = picture(&pw, &ph);
++#ifdef __vita__
++            char dir[200];
++            cyc_vita_data_path(dir, sizeof(dir), "screenshots");
++            make_dir(dir);
++            snprintf(name, sizeof(name), "%s/cyc_shot_%04d.png", dir, shot++);
++            if (rp_png_write_argb(name, pic, pw, ph, pw) == 0) note("SCREENSHOT SAVED", name);
++#else
+             snprintf(name, sizeof(name), "cyc_shot_%04d.png", shot++);
+             if (rp_png_write_argb(name, pic, pw, ph, pw) == 0) printf("saved %s\n", name);
++#endif
+         }
+         open = menu_open();
+         if (open) audio_silence();
+@@ -2314,6 +2563,10 @@ int cyc_sdl_main(const char *title_in, int scale)
+             s_pace_emu_done = SDL_GetPerformanceCounter();
+             cyc_session_frame_end();
+             s_pace_extras_done = SDL_GetPerformanceCounter();
++#ifdef __vita__
++            vita_emu_acc += s_pace_emu_done - s_pace_frame_start;
++            vita_ext_acc += s_pace_extras_done - s_pace_emu_done;
++#endif
+             cyc_replay_frame_end();
+             frames++;
+             cyc_host_frame_done(++s_frames_done);
+@@ -2339,7 +2592,27 @@ int cyc_sdl_main(const char *title_in, int scale)
+          * not heard and do not silence the live frames around them. Audio
+          * never flows back into the machine. */
+         const bool heard = dev && !fast && !open && !inactive && !s_review_paused && s_set.audio_enabled;
++#ifdef __vita__
++        Uint64 vita_aud_start = SDL_GetPerformanceCounter();
++        bool vita_aud_ready = false;
+         if (!heard && !replay) audio_silence();
++        if (cyc_vita_workers_ready() && heard && !replay) {
++            vita_audio_flush();
++            n = cyc_audio_read(s_vita_aud_job.pcm, 4096);
++            if (n > 0) {
++                audio_samples_produced += n;
++                audio_samples_queued += n;
++                s_vita_aud_job.n = n;
++                s_vita_aud_job.volume = s_set.volume;
++                s_vita_aud_job.heard = heard;
++                s_vita_aud_job.replay = replay;
++                vita_aud_ready = true;
++            }
++        }
++        if (!vita_aud_ready)
++#else
++        if (!heard && !replay) audio_silence();
++#endif
+         while ((n = cyc_audio_read(pcm, 4096)) > 0) {
+             cyc_session_audio_mix(pcm,n,(unsigned)s_audio_rate);
+             audio_samples_produced += n;
+@@ -2350,6 +2623,9 @@ int cyc_sdl_main(const char *title_in, int scale)
+             audio_push(pcm, n);
+             audio_samples_queued += n;
+         }
++#ifdef __vita__
++        vita_aud_acc += SDL_GetPerformanceCounter() - vita_aud_start;
++#endif
+         if(s_review_step_id>=0 && !s_review_steps) {
+             review_status(s_review_step_id);s_review_step_id=-1;
+         }
+@@ -2372,7 +2648,17 @@ int cyc_sdl_main(const char *title_in, int scale)
+                                              s_vsync_active, unpaced || open || inactive);
+         if (present && !(unpaced && s_vsync_active) &&
+             (!loading || tnow - shown >= frame_ticks)) {
++#ifdef __vita__
++            Uint64 vita_drw_start = SDL_GetPerformanceCounter();
++#endif
+             show(loading, toast_title, toast_body);
++#ifdef __vita__
++            if (vita_aud_ready) {
++                s_vita_aud_queued = true;
++                cyc_vita_worker_submit(0, vita_audio_push_job, &s_vita_aud_job);
++                vita_aud_ready = false;
++            }
++#endif
+             if (s_present_out && s_present_every > 0 && loops % s_present_every == 0) present_shot(s_frames_done);
+ #ifdef NESRECOMP_CYCLE_HDPACK
+             if(s_gpu_picture)cyc_hd_gpu_present_end(s_hd_gpu);
+@@ -2400,6 +2686,11 @@ int cyc_sdl_main(const char *title_in, int scale)
+             Uint64 pace_before = SDL_GetPerformanceCounter();
+             SDL_RenderPresent(s_ren);
+             shown = SDL_GetPerformanceCounter();
++#ifdef __vita__
++            vita_drw_acc += pace_before - vita_drw_start;
++            vita_prs_acc += shown - pace_before;
++            vita_pres_frames++;
++#endif
+             /* from when this picture was handed over, so the hold itself adds nothing */
+             s_pic_due = steady ? pace_before + frame_ticks - freq / 5000 : 0;   /* creeps 0.2 ms a frame earlier */
+             {
+@@ -2423,9 +2714,45 @@ int cyc_sdl_main(const char *title_in, int scale)
+             /* the one point a new width applies: after this present, before the next picture */
+             cyc_video_apply_pending();
+         }
++#ifdef __vita__
++        if (vita_aud_ready) {
++            s_vita_aud_queued = true;
++            cyc_vita_worker_submit(0, vita_audio_push_job, &s_vita_aud_job);
++            vita_aud_ready = false;
++        }
++#endif
+         loops++;
+         tnow = SDL_GetPerformanceCounter();
+-#ifdef CYC_DEV_UI
++#ifdef __vita__
++        if (s_set.vita_perf_hud && tnow - fps_mark >= freq / 2) {
++            extern char g_vita_perf_line[128];
++            extern uint64_t g_vita_ppu_us;
++            double secs = (double)(tnow - fps_mark) / (double)freq;
++            double ms = 1000.0 / (double)freq;
++            double fps = vita_pres_frames / secs;
++            double emu_ms = frames ? (double)vita_emu_acc * ms / (double)frames : 0.0;
++            double ppu_ms = frames ? (double)g_vita_ppu_us / (1000.0 * (double)frames) : 0.0;
++            double cpu_ms = emu_ms > ppu_ms ? emu_ms - ppu_ms : 0.0;
++            double drw_ms = vita_pres_frames ? (double)(vita_drw_acc + vita_prs_acc) * ms / (double)vita_pres_frames : 0.0;
++            double pic_ms = vita_pres_frames ? (double)s_vita_pic_acc * ms / (double)vita_pres_frames : 0.0;
++            double upl_ms = vita_pres_frames ? (double)s_vita_upl_acc * ms / (double)vita_pres_frames : 0.0;
++            double gxm_ms = drw_ms - pic_ms - upl_ms;
++            if (gxm_ms < 0.0) gxm_ms = 0.0;
++            double aud_ms = frames ? (double)vita_aud_acc * ms / (double)frames : 0.0;
++            double ext_ms = frames ? (double)vita_ext_acc * ms / (double)frames : 0.0;
++            snprintf(g_vita_perf_line, 128,
++                     "FPS:%2.0f CPU:%3.1f PPU:%3.1f PIC:%3.1f UPL:%3.1f GXM:%3.1f A:%3.1f",
++                     fps, cpu_ms, ppu_ms, pic_ms, upl_ms, gxm_ms, aud_ms + ext_ms);
++            fps_mark = tnow;
++            native_mark = cyc_run_native_cycles;
++            cycles_mark = cyc_cycle_count();
++            frames = 0;
++            vita_pres_frames = 0;
++            g_vita_ppu_us = 0;
++            vita_emu_acc = vita_ext_acc = vita_aud_acc = vita_drw_acc = vita_prs_acc = 0;
++            s_vita_pic_acc = s_vita_upl_acc = 0;
++        }
++#elif defined(CYC_DEV_UI)
+         if (tnow - fps_mark >= freq) {
+             double secs = (double)(tnow - fps_mark) / (double)freq;
+             uint64_t cycles = cyc_cycle_count() - cycles_mark;
+@@ -2479,7 +2806,13 @@ int cyc_sdl_main(const char *title_in, int scale)
+ #else
+             cyc_frame_wait_until(&frame_wait,next,freq);
+ #endif
+-        } else if (tnow - next > freq / 4) {
++        } else if (
++#ifdef __vita__
++            tnow - next > frame_ticks * 2
++#else
++            tnow - next > freq / 4
++#endif
++        ) {
+             next = tnow; /* fell behind: don't try to catch up */
+         }
+     }
+@@ -2518,6 +2851,9 @@ int cyc_sdl_main(const char *title_in, int scale)
+     if (s_have_menu) cyc_ui_shutdown();
+ #endif
+     if (dev) {
++#ifdef __vita__
++        vita_audio_flush();
++#endif
+         rab_stats a; bool fed; uint64_t stalls;
+         audio_observe(&a, &fed, &stalls);
+         cyc_diagnostics_note("audio bridge: pushed=%llu pulled=%llu underruns=%llu overflow_drops=%llu concealed=%llu/%llu stall_silences=%llu",
+diff --git a/runner/cyc/cyc_settings.c b/runner/cyc/cyc_settings.c
+index b18ddc3..c1f8bd4 100644
+--- a/runner/cyc/cyc_settings.c
++++ b/runner/cyc/cyc_settings.c
+@@ -6,6 +6,9 @@
+ #include <ctype.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef __vita__
++#include "cyc_vita.h"
++#endif
+ #ifdef _WIN32
+ #include <windows.h>
+ #elif defined(__APPLE__)
+@@ -20,6 +23,17 @@ void cyc_settings_default(CycSettings *s)
+ {
+     memset(s, 0, sizeof(*s));
+     s->window_scale = 3;
++#ifdef __vita__
++    s->fullscreen = 1;
++    s->integer_scale = 0;
++    s->linear_filter = 0;
++    s->sharp_filter = 0;
++    s->vsync = 1;
++    s->audio_enabled = 1;
++    s->audio_synthesis = 0;
++    s->volume = 100;
++    s->skip_launcher = 1;
++#else
+     s->fullscreen = 0;
+     s->integer_scale = 1;
+     s->linear_filter = 0;
+@@ -29,14 +43,28 @@ void cyc_settings_default(CycSettings *s)
+     s->audio_synthesis = 0;
+     s->volume = 100;
+     s->skip_launcher = 0;
++#endif
+     /* A game may start with rewind off (its snapshot slows the next frame,
+      * which in-between pictures notice): -DNESRECOMP_REWIND_DEFAULT=0. */
+ #ifndef NESRECOMP_REWIND_DEFAULT
+ #define NESRECOMP_REWIND_DEFAULT 1
+ #endif
+     s->rewind_enabled = NESRECOMP_REWIND_DEFAULT;
++#ifdef __vita__
++    s->rewind_enabled = 0;
++    s->rewind_depth = 30;
++    s->rewind_interval = 10;
++    s->vita_left_stick_dpad = 1;
++    s->vita_right_stick_mode = 1;
++    s->vita_front_touch_menu = 1;
++    s->vita_rear_touch_left = 1;
++    s->vita_rear_touch_right = 2;
++    s->vita_perf_hud = 0;
++    s->vita_perf_version = 3;
++#else
+     s->rewind_depth = 100;
+     s->rewind_interval = 4;
++#endif
+     s->view_mode = 0;
+     s->zapper_mouse = s->zapper_crosshair = 1;
+     s->hdpack_enabled = 1;
+@@ -62,6 +90,10 @@ void cyc_settings_profile(CycSettings *s, const CycInputProfile *profile) {
+ const char *cyc_settings_default_path(void)
+ {
+     static char path[1024];
++#ifdef __vita__
++    snprintf(path, sizeof(path), "%s/config.ini", cyc_vita_data_dir());
++    return path;
++#else
+     char dir[900] = ".";
+ #ifdef _WIN32
+     DWORD n = GetModuleFileNameA(NULL, dir, sizeof(dir));
+@@ -89,6 +121,7 @@ const char *cyc_settings_default_path(void)
+     if (cut) *cut = 0;
+     snprintf(path, sizeof(path), "%s/config.ini", dir);
+     return path;
++#endif
+ }
+ 
+ static char *trim(char *s)
+@@ -129,7 +162,7 @@ static bool parse_hd_resolution(const char *v, int *out)
+ }
+ #endif
+ 
+-typedef enum { SEC_NONE, SEC_DISPLAY, SEC_AUDIO, SEC_INPUT, SEC_LAUNCHER, SEC_FDS, SEC_KEYS, SEC_PADS, SEC_GAME, SEC_ZAPPER, SEC_NETPLAY, SEC_REWIND } Section;
++typedef enum { SEC_NONE, SEC_DISPLAY, SEC_AUDIO, SEC_INPUT, SEC_LAUNCHER, SEC_FDS, SEC_KEYS, SEC_PADS, SEC_GAME, SEC_ZAPPER, SEC_NETPLAY, SEC_REWIND, SEC_VITA } Section;
+ 
+ bool cyc_settings_load(CycSettings *s, const char *path, FILE *log, const CycSettingsGame *game)
+ {
+@@ -156,6 +189,7 @@ bool cyc_settings_load(CycSettings *s, const char *path, FILE *log, const CycSet
+             else if (eq_ci(name, "Launcher")) sec = SEC_LAUNCHER;
+             else if (eq_ci(name, "Netplay")) sec = SEC_NETPLAY;
+             else if (eq_ci(name, "Rewind")) sec = SEC_REWIND;
++            else if (eq_ci(name, "VitaControls")) sec = SEC_VITA;
+             else if (eq_ci(name, "FDS")) sec = SEC_FDS;
+             else if (eq_ci(name, "Game")) sec = SEC_GAME;
+             else if (!strncmp(name, "Keyboard.", 9) || !strncmp(name, "Gamepad.", 8)) {
+@@ -213,6 +247,17 @@ bool cyc_settings_load(CycSettings *s, const char *path, FILE *log, const CycSet
+             else if (eq_ci(key,"Depth")) bad = !parse_int(val,&v) || (s->rewind_depth = clampi(v,4,240), 0);
+             else if (eq_ci(key,"Interval")) bad = !parse_int(val,&v) || (s->rewind_interval = clampi(v,1,60), 0);
+             break;
++        case SEC_VITA:
++#ifdef __vita__
++            if (eq_ci(key, "LeftStickDpad")) bad = !parse_int(val, &v) || (s->vita_left_stick_dpad = v != 0, 0);
++            else if (eq_ci(key, "RightStickMode")) bad = !parse_int(val, &v) || (s->vita_right_stick_mode = clampi(v, 0, 3), 0);
++            else if (eq_ci(key, "FrontTouchMenu")) bad = !parse_int(val, &v) || (s->vita_front_touch_menu = v != 0, 0);
++            else if (eq_ci(key, "RearTouchLeft")) bad = !parse_int(val, &v) || (s->vita_rear_touch_left = clampi(v, 0, 7), 0);
++            else if (eq_ci(key, "RearTouchRight")) bad = !parse_int(val, &v) || (s->vita_rear_touch_right = clampi(v, 0, 7), 0);
++            else if (eq_ci(key, "PerfHud")) bad = !parse_int(val, &v) || (s->vita_perf_hud = v != 0, 0);
++            else if (eq_ci(key, "PerfVersion")) bad = !parse_int(val, &v) || (s->vita_perf_version = v, 0);
++#endif
++            break;
+         case SEC_INPUT:
+             if (eq_ci(key, "GameProfile")) snprintf(s->input_profile, sizeof s->input_profile, "%s", val);
+             if (!strncmp(key, "Player", 6) && key[6] >= '1' && key[6] < '1' + CYC_INPUT_PLAYERS) {
+@@ -301,6 +346,11 @@ bool cyc_settings_save(const CycSettings *s, const char *path, const CycSettings
+                 s->bind.device[p], p + 1, s->bind.deadzone[p]);
+     fprintf(f, "[Launcher]\nSkipLauncher = %d\n", s->skip_launcher);
+     fprintf(f, "[Rewind]\nEnabled = %d\nDepth = %d\nInterval = %d\n", s->rewind_enabled, s->rewind_depth, s->rewind_interval);
++#ifdef __vita__
++    fprintf(f, "[VitaControls]\nLeftStickDpad = %d\nRightStickMode = %d\nFrontTouchMenu = %d\nRearTouchLeft = %d\nRearTouchRight = %d\nPerfHud = %d\nPerfVersion = %d\n",
++            s->vita_left_stick_dpad, s->vita_right_stick_mode, s->vita_front_touch_menu,
++            s->vita_rear_touch_left, s->vita_rear_touch_right, s->vita_perf_hud, s->vita_perf_version);
++#endif
+     fprintf(f,"[Netplay]\nPlayerName = %s\n",s->netplay_player_name);
+     fprintf(f, "[Zapper]\nMouse = %d\nCrosshair = %d\n", s->zapper_mouse, s->zapper_crosshair);
+     fprintf(f, "[FDS]\n# on, off, or default (the game's own setting)\n");
+@@ -350,6 +400,8 @@ bool cyc_settings_save(const CycSettings *s, const char *path, const CycSettings
+     if (!ok) { remove(tmp); return false; }
+ #ifdef _WIN32
+     ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
++#elif defined(__vita__)
++    ok = cyc_vita_rename(tmp, path) == 0;
+ #else
+     ok = rename(tmp, path) == 0;
+ #endif
+diff --git a/runner/cyc/cyc_settings.h b/runner/cyc/cyc_settings.h
+index 79e882a..3e61a2a 100644
+--- a/runner/cyc/cyc_settings.h
++++ b/runner/cyc/cyc_settings.h
+@@ -60,6 +60,15 @@ typedef struct CycSettings {
+     int hd_resolution;     /* local HD output scale; 0 = pack's original scale */
+ #endif
+     int audio_synthesis;    /* 0 current/legacy (default), 1 band-limited */
++#ifdef __vita__
++    int vita_left_stick_dpad;  /* 1: left analog stick mirrors D-Pad */
++    int vita_right_stick_mode; /* 0: off, 1: weapon cycle, 2: rewind/ff, 3: d-pad */
++    int vita_front_touch_menu; /* 1: tap top-right corner to toggle menu */
++    int vita_rear_touch_left;  /* 0: off, 1: states, 2: rewind, 3: ff, 4: menu, 5: prev weapon, 6: next weapon, 7: screenshot */
++    int vita_rear_touch_right; /* same enum as vita_rear_touch_left */
++    int vita_perf_hud;         /* 1: show compact FPS / timing overlay */
++    int vita_perf_version;     /* migration version for Vita performance defaults */
++#endif
+ } CycSettings;
+ 
+ /* A game's own [Game] keys (cyc_host_extras.h load_setting / save_settings). */
+diff --git a/runner/cyc/cyc_shader.c b/runner/cyc/cyc_shader.c
+index 4d57643..3b79f9d 100644
+--- a/runner/cyc/cyc_shader.c
++++ b/runner/cyc/cyc_shader.c
+@@ -5,7 +5,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
+-#if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
++#if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(__vita__)
+ #include <SDL_opengl.h>
+ 
+ #define GLSL_FUNCTIONS(X) \
+diff --git a/runner/cyc/cyc_state.c b/runner/cyc/cyc_state.c
+index 0385fc5..a7587b8 100644
+--- a/runner/cyc/cyc_state.c
++++ b/runner/cyc/cyc_state.c
+@@ -6,8 +6,12 @@
+ #include "cyc_core.h"
+ #include "cyc_ramview.h"
+ #include "cyc_recomp.h"
++#include "cyc_render.h"
+ #include "cyc_ring.h"
+ #include "cyc_trace.h"
++#ifdef __vita__
++#include "cyc_vita.h"
++#endif
+ #include "hw_fds.h"
+ #include "hw_internal.h"
+ #include "../../common/nes_fds.h"
+@@ -144,7 +148,14 @@ bool cyc_state_save(uint8_t **out, size_t *len, char *err, size_t err_len)
+     free(cart);
+     if (hw_cart.chr_ram_len) chunk(&b, TAG('C', 'H', 'R', 'R'), hw_cart.chr + hw_cart.chr_ram_base, hw_cart.chr_ram_len);
+     chunk(&b, TAG('P', 'P', 'U', ' '), &ppu, sizeof(ppu));
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++    chunk(&b, TAG('P', 'I', 'C', 'I'),
++          (cyc_background_enabled && cyc_background_valid) ? cyc_background_frame : hw_frame_index,
++          sizeof(hw_frame_index));
++#else
+     chunk(&b, TAG('P', 'I', 'C', 'I'), hw_frame_index, sizeof(hw_frame_index));
++#endif
+     chunk(&b, TAG('P', 'I', 'C', 'L'), hw_frame_lines, sizeof(hw_frame_lines));
+     chunk(&b, TAG('P', 'I', 'C', 'B'), hw_frame_bg, sizeof(hw_frame_bg));
+ #if NESRECOMP_PPU_NATIVE
+@@ -387,6 +398,9 @@ bool cyc_state_load(const uint8_t *data, size_t len, char *err, size_t err_len)
+     hw_native_interval.pending = hw_native_interval.credit = 0;
+     hw_native_interval.enabled = false;
+     hw_native_interval.irq_mask = NULL;
++#ifdef __vita__
++    g_vita_iv.credit = g_vita_iv.start = 0;
++#endif
+     memcpy(&cpu, ccpu->data, sizeof(cpu));
+     memcpy(&hw, chw->data, sizeof(hw));
+     hw_extra_timing = timing;
+@@ -493,6 +507,7 @@ struct CycSnapshot {
+     CycRamViewStats view_stats;
+     uint8_t   code_dirty;
+     bool      frame_done, observe_hit, frame_end_hit;
++    bool      isolated, fds_saved;
+     int       dma_stalls;
+ };
+ 
+@@ -542,10 +557,41 @@ static void snapshot_cart_copy(HwCart *out, const HwCart *in, size_t ram_len)
+     memcpy((uint8_t *)out + suffix, (const uint8_t *)in + suffix, sizeof *out - suffix);
+ }
+ 
++static CycSnapshot *s_active_iso_snap;
++
++void cyc_snapshot_isolate_touch_ppu(void)
++{
++    if (hw_isolated_ppu_dirty) return;
++    hw_isolated_ppu_dirty = true;
++    CycSnapshot *s = s_active_iso_snap;
++    if (!s) return;
++    s->ppu = ppu;
++#if NESRECOMP_PPU_NATIVE
++    s->raster = hw_ppu_raster;
++#endif
++}
++
++void cyc_snapshot_isolate_touch_apu(void)
++{
++    if (hw_isolated_apu_dirty) return;
++    hw_isolated_apu_dirty = true;
++    CycSnapshot *s = s_active_iso_snap;
++    if (!s) return;
++    size_t n;
++    memcpy(s->apu, apu_state_ptr(&n), s->apu_len);
++}
++
+ static void snapshot_take(CycSnapshot *s, bool isolated)
+ {
+     hw_native_flush();
+     size_t n;
++    s->isolated = isolated;
++    s->fds_saved = !isolated || hw_cart.mapper == NES_FDS_MAPPER;
++    if (isolated) {
++        hw_isolated_ppu_dirty = false;
++        hw_isolated_apu_dirty = false;
++        s_active_iso_snap = s;
++    }
+     s->cpu = cpu;
+     s->hw = hw;
+     s->timing = hw_extra_timing;
+@@ -563,14 +609,20 @@ static void snapshot_take(CycSnapshot *s, bool isolated)
+ #endif
+     snapshot_cart_copy(s->cart, &hw_cart, s->wram_copy_len);
+     if (s->chr_len) memcpy(s->chr, hw_cart.chr + hw_cart.chr_ram_base, s->chr_len);
+-    s->ppu = ppu;
++    /* For isolated calls, save PPU and APU lazily on first access (copy-on-write)
++     * so sprite-draw calls like MM3's $F06B skip copying ~6 KiB per enemy. */
++    if (!isolated) {
++        s->ppu = ppu;
+ #if NESRECOMP_PPU_NATIVE
+-    s->raster = hw_ppu_raster;
++        s->raster = hw_ppu_raster;
+ #endif
+-    memcpy(s->apu, apu_state_ptr(&n), s->apu_len);
+-    apu_output_save(s->audio, s->audio_len);
+-    fds_media_snapshot(s->media);
+-    memcpy(s->hle, fds_hle_state_ptr(&n), s->hle_len);
++        memcpy(s->apu, apu_state_ptr(&n), s->apu_len);
++        apu_output_save(s->audio, s->audio_len);
++    }
++    if (s->fds_saved) {
++        fds_media_snapshot(s->media);
++        memcpy(s->hle, fds_hle_state_ptr(&n), s->hle_len);
++    }
+     if (s->sound_len) hw_cart_sound_snapshot(s->sound);
+     if (s->views_len) cyc_ramview_validity_get(s->views);
+     s->view_stats = cyc_ramview_stats;
+@@ -603,6 +655,9 @@ void cyc_snapshot_restore(const CycSnapshot *s)
+     hw_native_interval.pending = hw_native_interval.credit = 0;
+     hw_native_interval.enabled = false;
+     hw_native_interval.irq_mask = NULL;
++#ifdef __vita__
++    g_vita_iv.credit = g_vita_iv.start = 0;
++#endif
+     size_t n;
+     cpu = s->cpu;
+     hw = s->hw;
+@@ -611,14 +666,20 @@ void cyc_snapshot_restore(const CycSnapshot *s)
+     hw_region_timing = s->region;
+     snapshot_cart_copy(&hw_cart, s->cart, s->wram_copy_len);
+     if (s->chr_len) memcpy(hw_cart.chr + hw_cart.chr_ram_base, s->chr, s->chr_len);
+-    ppu = s->ppu;
++    const bool restore_ppu = !s->isolated || hw_isolated_ppu_dirty;
++    if (restore_ppu) {
++        ppu = s->ppu;
+ #if NESRECOMP_PPU_NATIVE
+-    hw_ppu_raster = s->raster;
++        hw_ppu_raster = s->raster;
+ #endif
+-    memcpy(apu_state_ptr(&n), s->apu, s->apu_len);
+-    apu_output_load(s->audio, s->audio_len, true);
+-    fds_media_restore(s->media);
+-    memcpy(fds_hle_state_ptr(&n), s->hle, s->hle_len);
++    }
++    if (!s->isolated || hw_isolated_apu_dirty)
++        memcpy(apu_state_ptr(&n), s->apu, s->apu_len);
++    if (!s->isolated) apu_output_load(s->audio, s->audio_len, true);
++    if (s->fds_saved) {
++        fds_media_restore(s->media);
++        memcpy(fds_hle_state_ptr(&n), s->hle, s->hle_len);
++    }
+     if (s->sound_len) hw_cart_sound_restore(s->sound);
+     if (s->views_len) cyc_ramview_validity_set(s->views);
+     cyc_ramview_stats = s->view_stats;
+@@ -627,6 +688,9 @@ void cyc_snapshot_restore(const CycSnapshot *s)
+     hw_observe_hit = s->observe_hit;
+     hw_frame_end_hit = s->frame_end_hit;
+     hw_dma_stalls = s->dma_stalls;
+-    ppu_state_reloaded();
++    hw_isolated_ppu_dirty = false;
++    hw_isolated_apu_dirty = false;
++    if (s_active_iso_snap == s) s_active_iso_snap = NULL;
++    if (restore_ppu) ppu_state_reloaded();
+     hr_clock_resume();
+ }
+diff --git a/runner/cyc/cyc_state_ui.cpp b/runner/cyc/cyc_state_ui.cpp
+index 564b502..e6fb936 100644
+--- a/runner/cyc/cyc_state_ui.cpp
++++ b/runner/cyc/cyc_state_ui.cpp
+@@ -24,8 +24,13 @@
+ 
+ namespace {
+ namespace fs = std::filesystem;
++#ifdef __vita__
++constexpr int Slots = 12, TW = 192, TH = 108;
++constexpr size_t MaxBlob = 8u * 1024u * 1024u, HistoryBudget = 16u * 1024u * 1024u;
++#else
+ constexpr int Slots = 12, TW = 192, TH = 108;
+ constexpr size_t MaxBlob = 64u * 1024u * 1024u, HistoryBudget = 128u * 1024u * 1024u;
++#endif
+ struct Thumb {
+     std::array<uint32_t, TW * TH> pixels{};
+     SDL_Texture *texture = nullptr;
+@@ -176,12 +181,14 @@ void thumb_image(Thumb &t, ImVec2 size) {
+ extern "C" void cyc_state_ui_init(SDL_Renderer *ren, const CycUiHost *h) {
+     renderer = ren; host = *h; slot_base = h->state_path ? h->state_path : "";
+     ring = rbe_snap_ring_create(static_cast<uint32_t>(depth));
++#ifndef __vita__
+     if (char *base = SDL_GetBasePath()) {
+         std::string path = std::string(base) + "assets/fonts/LatoLatin-Regular.ttf";
+         std::error_code ec;
+         if (fs::is_regular_file(fs::u8path(path), ec)) font = ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), 20);
+         SDL_free(base);
+     }
++#endif
+ }
+ extern "C" void cyc_state_ui_shutdown(void) {
+     clear_history(); rbe_snap_ring_destroy(ring); ring = nullptr;
+@@ -281,7 +288,11 @@ extern "C" void cyc_state_ui_render(void) {
+     ImGui::Begin(mode == 1 ? "Save states" : "Rewind", &visible, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+     if (!visible) { mode = 0; ImGui::End(); ImGui::PopStyleColor(); if (font) ImGui::PopFont(); return; }
+     if (mode == 1) {
++#ifdef __vita__
++        ImGui::TextWrapped("\xE2\x9C\x95 Load    \xE2\x96\xA1 Save    \xE2\x97\x8B Close    D-Pad Navigate");
++#else
+         ImGui::TextWrapped("Enter / A: load   S / X: save   Escape / B: close");
++#endif
+         ImGui::Separator();
+         ImGui::BeginChild("slots", ImVec2(0, -100), true);
+         columns = std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x / 220), 1, 4);
+@@ -309,11 +320,19 @@ extern "C" void cyc_state_ui_render(void) {
+         ImGui::SameLine();
+         if (ImGui::Button("Load slot", ImVec2(button,36))) load_slot();
+     } else {
++#ifdef __vita__
++        ImGui::TextWrapped("\xE2\x97\x80 / \xE2\x96\xB6 Choose moment    \xE2\x9C\x95 Resume    \xE2\x97\x8B Cancel");
++        ImGui::Separator();
++        if (history.empty()) {
++            ImGui::TextWrapped(enabled ? "Play a little longer to build rewind history." : "Rewind is disabled. Enable it in System -> Rewind.");
++        } else {
++#else
+         ImGui::TextWrapped("Left / Right: choose a moment   Enter / A: resume   Escape / B: cancel");
+         ImGui::Separator();
+         if (history.empty()) {
+             ImGui::TextWrapped(enabled ? "Play a little longer to build rewind history." : "Rewind is disabled. Enable it in the launcher's settings.");
+         } else {
++#endif
+             auto &e = history[cursor];
+             double seconds = (host.frames_done() - e.frame) * host.frame_seconds;
+             ImGui::Text("%.1f seconds ago", seconds);
+diff --git a/runner/cyc/cyc_ui.h b/runner/cyc/cyc_ui.h
+index 4522c5c..b196e94 100644
+--- a/runner/cyc/cyc_ui.h
++++ b/runner/cyc/cyc_ui.h
+@@ -92,6 +92,13 @@ void cyc_ui_set_toast(const char *title, const char *body);
+  * any dev bar), at the window's full resolution. */
+ void cyc_ui_render(void);
+ 
++#ifdef __vita__
++/* Interactive Vita controller-button / combo remapping modal. */
++void cyc_ui_vita_capture_begin(const char *action_name, int *target_pad, void (*on_done)(void));
++bool cyc_ui_vita_capturing(void);
++void cyc_ui_vita_capture_event(const union SDL_Event *ev);
++#endif
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/runner/cyc/cyc_ui_imgui.cpp b/runner/cyc/cyc_ui_imgui.cpp
+index 14e2adf..73895c4 100644
+--- a/runner/cyc/cyc_ui_imgui.cpp
++++ b/runner/cyc/cyc_ui_imgui.cpp
+@@ -5,6 +5,9 @@
+ // picture itself (cyc_frame_argb, screenshots, hashes) never contains it.
+ #include "cyc_ui.h"
+ #include "cyc_state_ui.h"
++#ifdef __vita__
++#include "cyc_input.h"
++#endif
+ 
+ #include "recomp_runtime_ui.h"
+ 
+@@ -15,6 +18,8 @@
+ #include "imgui_impl_sdlrenderer2.h"
+ 
+ #include <cstdio>
++#include <cstring>
++#include <string>
+ 
+ extern "C" {
+ RecompRuntimeUi *cyc_ui_menu_create(const CycUiHost *host);
+@@ -28,6 +33,117 @@ ImGuiContext *s_ctx;
+ SDL_Renderer *s_ren;
+ bool s_ready;
+ const CycHostExtras *s_game_extras;
++
++#ifdef __vita__
++struct VitaBindCapture {
++    bool active = false;
++    char label[96] = {};
++    int *target = nullptr;
++    void (*on_done)(void) = nullptr;
++    uint32_t held_mask = 0;
++    uint32_t peak_mask = 0;
++    uint64_t opened_ms = 0;
++    uint64_t cancel_hold_start = 0;
++    bool armed = false;
++} s_cap;
++
++void load_vita_fonts(ImGuiIO &io)
++{
++    static const ImWchar kPsGlyphRanges[] = {
++        0x2190, 0x2193, /* ← ↑ → ↓ */
++        0x25A0, 0x25CF, /* ■ □ ▲ ▶ ▼ ◀ ○ ● △ */
++        0x2715, 0x2716, /* ✕ ✖ */
++        0
++    };
++    const char *base_paths[] = { "app0:/assets/fonts/", "" };
++    std::string sdl_base;
++    if (char *bp = SDL_GetBasePath()) {
++        sdl_base = std::string(bp) + "assets/fonts/";
++        SDL_free(bp);
++        base_paths[1] = sdl_base.c_str();
++    }
++    ImFont *loaded = nullptr;
++    for (const char *dir : base_paths) {
++        if (!dir || !*dir) continue;
++        std::string lato = std::string(dir) + "LatoLatin-Regular.ttf";
++        FILE *f = std::fopen(lato.c_str(), "rb");
++        if (!f) continue;
++        std::fclose(f);
++        loaded = io.Fonts->AddFontFromFileTTF(lato.c_str(), 19.0f);
++        if (loaded) {
++            std::string syms = std::string(dir) + "NotoSansSymbols2-Regular.ttf";
++            FILE *sf = std::fopen(syms.c_str(), "rb");
++            if (sf) {
++                std::fclose(sf);
++                ImFontConfig cfg;
++                cfg.MergeMode = true;
++                cfg.PixelSnapH = true;
++                cfg.GlyphOffset = ImVec2(0.0f, 1.0f);
++                io.Fonts->AddFontFromFileTTF(syms.c_str(), 19.0f, &cfg, kPsGlyphRanges);
++            }
++            break;
++        }
++    }
++    if (!loaded) io.Fonts->AddFontDefault();
++}
++
++void finish_vita_capture(bool commit, int binding)
++{
++    if (commit && s_cap.target) *s_cap.target = binding;
++    void (*cb)(void) = s_cap.on_done;
++    s_cap = VitaBindCapture{};
++    if (commit && cb) cb();
++}
++
++void render_vita_capture_modal()
++{
++    if (!s_cap.active) return;
++    if (s_cap.cancel_hold_start && s_cap.held_mask == (1u << SDL_CONTROLLER_BUTTON_B) &&
++        SDL_GetTicks64() - s_cap.cancel_hold_start >= 750) {
++        finish_vita_capture(false, 0);
++        return;
++    }
++
++    ImGuiViewport *vp = ImGui::GetMainViewport();
++    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
++                                   vp->WorkPos.y + vp->WorkSize.y * 0.5f),
++                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
++    ImGui::SetNextWindowSize(ImVec2(580.0f, 236.0f), ImGuiCond_Always);
++    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.09f, 0.16f, 0.98f));
++    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.35f, 0.72f, 1.0f, 0.95f));
++    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f);
++    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
++    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
++                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
++    if (ImGui::Begin("Remap PS Vita Control", nullptr, flags)) {
++        ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "%s", s_cap.label);
++        ImGui::Separator();
++        ImGui::Spacing();
++        ImGui::TextWrapped("Press any PS Vita button or combo (e.g. SELECT + L), or push an analog stick.");
++        ImGui::Spacing();
++
++        char preview[96] = "Waiting for input...";
++        if (s_cap.peak_mask) {
++            int count = 0, last = -1;
++            for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; ++b) {
++                if (s_cap.peak_mask & (1u << b)) { ++count; last = b; }
++            }
++            int code = count == 1 ? CYC_PAD_BUTTON(last) : CYC_PAD_COMBO(s_cap.peak_mask);
++            cyc_pad_display_text(code, preview, sizeof(preview));
++        }
++        ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.35f, 1.0f), "Detected: %s", preview);
++        ImGui::Spacing();
++        ImGui::TextDisabled("Hold \xE2\x97\x8B (Circle) to cancel  |  Tap Unbind/Cancel on touchscreen");
++        ImGui::Spacing();
++        if (ImGui::Button("Unbind", ImVec2(140.0f, 34.0f))) finish_vita_capture(true, 0);
++        ImGui::SameLine();
++        if (ImGui::Button("Cancel", ImVec2(140.0f, 34.0f))) finish_vita_capture(false, 0);
++    }
++    ImGui::End();
++    ImGui::PopStyleVar(2);
++    ImGui::PopStyleColor(2);
++}
++#endif
+ }
+ 
+ extern "C" bool cyc_ui_init(SDL_Window *win, SDL_Renderer *ren, const CycUiHost *host)
+@@ -43,6 +159,9 @@ extern "C" bool cyc_ui_init(SDL_Window *win, SDL_Renderer *ren, const CycUiHost
+     ImGuiIO &io = ImGui::GetIO();
+     io.IniFilename = nullptr;
+     io.LogFilename = nullptr;
++#ifdef __vita__
++    load_vita_fonts(io);
++#endif
+     ImGui::StyleColorsDark();
+     if (!ImGui_ImplSDL2_InitForSDLRenderer(win, ren)) {
+         std::fprintf(stderr, "cyc ui: ImGui SDL2 platform initialization failed\n");
+@@ -114,6 +233,9 @@ extern "C" void cyc_ui_render(void)
+     ImGui::NewFrame();
+     recomp_runtime_ui_render_imgui(ui);
+     cyc_state_ui_render();
++#ifdef __vita__
++    render_vita_capture_modal();
++#endif
+     if (s_game_extras && s_game_extras->ui_render) s_game_extras->ui_render(s_game_extras->ctx);
+     ImGui::Render();
+     ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), s_ren);
+@@ -121,3 +243,64 @@ extern "C" void cyc_ui_render(void)
+     SDL_RenderSetViewport(s_ren, &viewport);
+     SDL_SetRenderDrawBlendMode(s_ren, SDL_BLENDMODE_NONE);
+ }
++
++#ifdef __vita__
++extern "C" void cyc_ui_vita_capture_begin(const char *action_name, int *target_pad, void (*on_done)(void))
++{
++    s_cap = VitaBindCapture{};
++    s_cap.active = true;
++    std::snprintf(s_cap.label, sizeof(s_cap.label), "%s", action_name ? action_name : "Control");
++    s_cap.target = target_pad;
++    s_cap.on_done = on_done;
++    s_cap.opened_ms = SDL_GetTicks64();
++    s_cap.armed = false;
++}
++
++extern "C" bool cyc_ui_vita_capturing(void)
++{
++    return s_cap.active;
++}
++
++extern "C" void cyc_ui_vita_capture_event(const SDL_Event *ev)
++{
++    if (!s_cap.active || !ev) return;
++    if (!s_cap.armed) {
++        if (ev->type == SDL_CONTROLLERBUTTONUP || SDL_GetTicks64() - s_cap.opened_ms > 220)
++            s_cap.armed = true;
++        else
++            return;
++    }
++    if (ev->type == SDL_CONTROLLERBUTTONDOWN) {
++        int b = ev->cbutton.button;
++        if (b >= 0 && b < SDL_CONTROLLER_BUTTON_MAX) {
++            s_cap.held_mask |= (1u << b);
++            s_cap.peak_mask |= (1u << b);
++            if (s_cap.held_mask == (1u << SDL_CONTROLLER_BUTTON_B))
++                s_cap.cancel_hold_start = SDL_GetTicks64();
++            else
++                s_cap.cancel_hold_start = 0;
++        }
++    } else if (ev->type == SDL_CONTROLLERBUTTONUP) {
++        int b = ev->cbutton.button;
++        if (b >= 0 && b < SDL_CONTROLLER_BUTTON_MAX)
++            s_cap.held_mask &= ~(1u << b);
++        s_cap.cancel_hold_start = 0;
++        if (s_cap.peak_mask && s_cap.held_mask == 0) {
++            int count = 0, last = -1;
++            for (int i = 0; i < SDL_CONTROLLER_BUTTON_MAX; ++i) {
++                if (s_cap.peak_mask & (1u << i)) { ++count; last = i; }
++            }
++            int code = count == 1 ? CYC_PAD_BUTTON(last) : CYC_PAD_COMBO(s_cap.peak_mask);
++            finish_vita_capture(true, code);
++        }
++    } else if (ev->type == SDL_CONTROLLERAXISMOTION && !s_cap.peak_mask) {
++        int a = ev->caxis.axis;
++        int v = ev->caxis.value;
++        if ((a == SDL_CONTROLLER_AXIS_LEFTX || a == SDL_CONTROLLER_AXIS_LEFTY ||
++             a == SDL_CONTROLLER_AXIS_RIGHTX || a == SDL_CONTROLLER_AXIS_RIGHTY) &&
++            (v > 24576 || v < -24576)) {
++            finish_vita_capture(true, CYC_PAD_AXIS(a, v > 0));
++        }
++    }
++}
++#endif
+diff --git a/runner/cyc/cyc_ui_menu.c b/runner/cyc/cyc_ui_menu.c
+index b08c01c..1d891a1 100644
+--- a/runner/cyc/cyc_ui_menu.c
++++ b/runner/cyc/cyc_ui_menu.c
+@@ -22,6 +22,9 @@
+ #include "mod_runtime.h"
+ #endif
+ 
++#ifdef __vita__
++#include <SDL.h>
++#endif
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -31,7 +34,7 @@
+ 
+ static RecompRuntimeUi *s_ui;
+ static CycUiHost s_host;
+-static RecompRuntimeUiItem s_items[128];
++static RecompRuntimeUiItem s_items[160];
+ static size_t s_item_count;
+ static unsigned s_axes;
+ 
+@@ -48,6 +51,69 @@ static uint64_t s_quit_armed;
+ static const char *const s_synthesis_choices[] = { "Legacy (default)", "Band-limited" };
+ /* LinearFilter / SharpFilter as one choice (recomp-ui's launcher shows the same three). */
+ static const char *const s_scaling_filter_choices[] = { "Nearest", "Linear", "Sharp" };
++#ifdef __vita__
++static const char *const s_vita_face_presets[] = {
++    "Classic (\xE2\x9C\x95 Jump / \xE2\x96\xA1 Shoot)",
++    "Swap (\xE2\x97\x8B Jump / \xE2\x9C\x95 Shoot)",
++    "Alt (\xE2\x9C\x95 Jump / \xE2\x97\x8B Shoot)"
++};
++static const char *const s_vita_rstick_choices[] = {
++    "Off",
++    "Weapon Cycle (\xE2\x97\x80/\xE2\x96\xB6)",
++    "Rewind (\xE2\x97\x80) / Fast-Forward (\xE2\x96\xB6)",
++    "D-Pad Mirror"
++};
++static const char *const s_vita_rear_choices[] = {
++    "Off",
++    "Save States",
++    "Rewind",
++    "Fast-Forward (Hold)",
++    "Open Menu",
++    "Previous Weapon (L)",
++    "Next Weapon (R)",
++    "Screenshot"
++};
++#define VITA_BIND_ROWS 15
++typedef struct {
++    char key[32];
++    char label[112];
++    const char *name;
++    int kind;   /* 0: NES button, 1: game button, 2: shortcut */
++    int index;
++} VitaBindRow;
++static VitaBindRow s_vita_binds[VITA_BIND_ROWS];
++static int s_vita_bind_count;
++
++static int *vita_bind_ptr(const VitaBindRow *r)
++{
++    if (!r || !s_host.settings) return NULL;
++    if (r->kind == 0) return &s_host.settings->bind.button[0][r->index].pad;
++    if (r->kind == 1) return &s_host.settings->bind.game_button[0][r->index].pad;
++    return &s_host.settings->bind.shortcut[r->index].pad;
++}
++
++static VitaBindRow *vita_bind_row(const RecompRuntimeUiItem *it)
++{
++    if (!it->key || strncmp(it->key, "cyc.vita.bind.", 14)) return NULL;
++    int i = atoi(it->key + 14);
++    return i >= 0 && i < s_vita_bind_count ? &s_vita_binds[i] : NULL;
++}
++
++static void vita_bind_saved(void)
++{
++    if (s_host.save) s_host.save();
++    if (s_ui) recomp_runtime_ui_set_status(s_ui, "PS Vita control updated");
++}
++
++static int vita_detect_face_preset(const CycSettings *s)
++{
++    int a = s->bind.button[0][0].pad;
++    int b = s->bind.button[0][1].pad;
++    if (a == CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_B) && b == CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_A)) return 1;
++    if (a == CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_A) && b == CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_B)) return 2;
++    return 0;
++}
++#endif
+ #ifdef NESRECOMP_CYCLE_HDPACK
+ static const int s_hd_resolution_values[] = {0, 1, 2, 4, 8, 16, 32, 64};
+ static const char *const s_hd_resolution_choices[] = {
+@@ -302,6 +368,14 @@ static void refresh(void)
+             snprintf(hint, sizeof(hint), "unbound");
+         snprintf(s_shortcut_label[i], sizeof(s_shortcut_label[i]), "%s: %s", cyc_shortcut_label(i), hint);
+     }
++#ifdef __vita__
++    for (int i = 0; i < s_vita_bind_count; ++i) {
++        char hint[64];
++        int *ptr = vita_bind_ptr(&s_vita_binds[i]);
++        cyc_pad_display_text(ptr ? *ptr : 0, hint, sizeof(hint));
++        snprintf(s_vita_binds[i].label, sizeof(s_vita_binds[i].label), "%s: %s", s_vita_binds[i].name, hint);
++    }
++#endif
+ }
+ 
+ static int get_value(void *ctx, const RecompRuntimeUiItem *it, int *out)
+@@ -314,6 +388,19 @@ static int get_value(void *ctx, const RecompRuntimeUiItem *it, int *out)
+     else if (is_key(it, RECOMP_RUNTIME_UI_KEY_INTEGER_SCALE)) *out = s->integer_scale;
+     else if (is_key(it, "cyc.scaling_filter")) *out = s->sharp_filter ? 2 : s->linear_filter ? 1 : 0;
+     else if (is_key(it, "cyc.vsync")) *out = s->vsync;
++#ifdef __vita__
++    else if (is_key(it, "cyc.vita.face_preset")) *out = vita_detect_face_preset(s);
++    else if (is_key(it, "cyc.vita.lstick_dpad")) *out = s->vita_left_stick_dpad;
++    else if (is_key(it, "cyc.vita.deadzone")) *out = s->bind.deadzone[0];
++    else if (is_key(it, "cyc.vita.rstick_mode")) *out = s->vita_right_stick_mode;
++    else if (is_key(it, "cyc.vita.front_touch")) *out = s->vita_front_touch_menu;
++    else if (is_key(it, "cyc.vita.rear_left")) *out = s->vita_rear_touch_left;
++    else if (is_key(it, "cyc.vita.rear_right")) *out = s->vita_rear_touch_right;
++    else if (is_key(it, "cyc.vita.perf_hud")) *out = s->vita_perf_hud;
++    else if (is_key(it, "cyc.rewind.enabled")) *out = s->rewind_enabled;
++    else if (is_key(it, "cyc.rewind.depth")) *out = s->rewind_depth;
++    else if (is_key(it, "cyc.rewind.interval")) *out = s->rewind_interval;
++#endif
+ #ifdef NESRECOMP_CYCLE_HDPACK
+     else if (is_key(it, "cyc.hd.resolution")) *out = s->hd_resolution;
+ #endif
+@@ -363,6 +450,31 @@ static int set_value(void *ctx, const RecompRuntimeUiItem *it, int v)
+     else if (is_key(it, RECOMP_RUNTIME_UI_KEY_INTEGER_SCALE)) s->integer_scale = v != 0;
+     else if (is_key(it, "cyc.scaling_filter")) { s->linear_filter = v == 1; s->sharp_filter = v == 2; }
+     else if (is_key(it, "cyc.vsync")) s->vsync = v != 0;   /* the window loop applies it each frame */
++#ifdef __vita__
++    else if (is_key(it, "cyc.vita.face_preset")) {
++        if (v == 1) {
++            s->bind.button[0][0].pad = CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_B);
++            s->bind.button[0][1].pad = CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_A);
++        } else if (v == 2) {
++            s->bind.button[0][0].pad = CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_A);
++            s->bind.button[0][1].pad = CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_B);
++        } else {
++            s->bind.button[0][0].pad = CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_A);
++            s->bind.button[0][1].pad = CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_X);
++        }
++        refresh();
++    }
++    else if (is_key(it, "cyc.vita.lstick_dpad")) s->vita_left_stick_dpad = v != 0;
++    else if (is_key(it, "cyc.vita.deadzone")) s->bind.deadzone[0] = v < 5 ? 5 : v > 95 ? 95 : v;
++    else if (is_key(it, "cyc.vita.rstick_mode")) s->vita_right_stick_mode = v < 0 ? 0 : v > 3 ? 3 : v;
++    else if (is_key(it, "cyc.vita.front_touch")) s->vita_front_touch_menu = v != 0;
++    else if (is_key(it, "cyc.vita.rear_left")) s->vita_rear_touch_left = v < 0 ? 0 : v > 7 ? 7 : v;
++    else if (is_key(it, "cyc.vita.rear_right")) s->vita_rear_touch_right = v < 0 ? 0 : v > 7 ? 7 : v;
++    else if (is_key(it, "cyc.vita.perf_hud")) s->vita_perf_hud = v != 0;
++    else if (is_key(it, "cyc.rewind.enabled")) s->rewind_enabled = v != 0;
++    else if (is_key(it, "cyc.rewind.depth")) s->rewind_depth = v < 4 ? 4 : v > 60 ? 60 : v;
++    else if (is_key(it, "cyc.rewind.interval")) s->rewind_interval = v < 1 ? 1 : v > 60 ? 60 : v;
++#endif
+ #ifdef NESRECOMP_CYCLE_HDPACK
+     else if (is_key(it, "cyc.hd.resolution")) {
+         size_t i;
+@@ -414,6 +526,28 @@ static int run_action(void *ctx, const RecompRuntimeUiItem *it)
+         recomp_runtime_ui_close(s_ui);
+         return 1;
+     }
++#ifdef __vita__
++    if (vita_bind_row(it)) {
++        VitaBindRow *r = vita_bind_row(it);
++        cyc_ui_vita_capture_begin(r->name, vita_bind_ptr(r), vita_bind_saved);
++        return 1;
++    }
++    if (is_key(it, "cyc.vita.reset_controls")) {
++        cyc_bindings_default(&s_host.settings->bind);
++        if (s_host.extras && s_host.extras->input_profile)
++            cyc_bindings_profile(&s_host.settings->bind, s_host.extras->input_profile);
++        s_host.settings->vita_left_stick_dpad = 1;
++        s_host.settings->vita_right_stick_mode = 1;
++        s_host.settings->vita_front_touch_menu = 1;
++        s_host.settings->vita_rear_touch_left = 1;
++        s_host.settings->vita_rear_touch_right = 2;
++        if (s_host.apply) s_host.apply();
++        if (s_host.save) s_host.save();
++        refresh();
++        recomp_runtime_ui_set_status(s_ui, "Restored PS Vita default controls");
++        return 1;
++    }
++#endif
+     if (is_key(it, "cyc.disk.eject")) {
+         CycDiskToast t;
+         cyc_disk_action_toast(cyc_host_disk_action(), s_host.now_ms(), &t);
+@@ -483,6 +617,9 @@ static int is_enabled(void *ctx, const RecompRuntimeUiItem *it)
+ #endif
+     (void)ctx;
+     const CycHostExtras *x = s_host.extras;
++#ifdef __vita__
++    if (is_key(it, "cyc.play_online")) return 0;
++#endif
+     if (it->key && !strncmp(it->key, "cyc.shortcut.", 13)) return 0;   /* information rows */
+     if (axis_of(it) >= 0) {
+         const NesFdsHleAxis *ax = &nes_fds_hle_axes(NULL)[axis_of(it)];
+@@ -527,6 +664,11 @@ RecompRuntimeUi *cyc_ui_menu_create(const CycUiHost *host)
+         "Wait for the display before each picture: no tearing. Not needed with FreeSync / G-Sync below the "
+         "monitor's top rate. Never slows the game (fast-forward skips it).",
+         RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL);
++#ifdef __vita__
++    add("cyc.vita.perf_hud", "Graphics", "Performance HUD",
++        "Show live FPS and per-stage frame timing (EMU, EXT, DRW, PRS, NAT%) in the top-left corner.",
++        RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL);
++#endif
+ #ifdef NESRECOMP_CYCLE_HDPACK
+     add("cyc.hd.resolution", "Graphics", "HD resolution",
+         "Choose the rendering resolution for HD packs. Pack resolution uses the original pack size.",
+@@ -559,12 +701,71 @@ RecompRuntimeUi *cyc_ui_menu_create(const CycUiHost *host)
+                 HLE_CHOICES, 3, HLE_VALUES);
+         }
+     }
++#ifdef __vita__
++    /* Full PS Vita controls configuration right in the in-game menu. */
++    add("cyc.vita.face_preset", "Controls", "Face button preset",
++        "Quickly swap \xE2\x9C\x95 / \xE2\x96\xA1 / \xE2\x97\x8B Jump and Shoot mappings.",
++        RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, s_vita_face_presets, 3, NULL);
++    add("cyc.vita.lstick_dpad", "Controls", "Left Stick as D-Pad",
++        "Allow the PS Vita left analog stick to control movement.",
++        RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL);
++    add("cyc.vita.deadzone", "Controls", "Analog stick deadzone (%)",
++        "Minimum stick deflection before movement registers.",
++        RECOMP_RUNTIME_UI_INT, 5, 95, 5, NULL, 0, NULL);
++    add("cyc.vita.rstick_mode", "Controls", "Right Stick mode",
++        "Assign the PS Vita right analog stick to weapon cycling, rewind/fast-forward, or D-Pad.",
++        RECOMP_RUNTIME_UI_CHOICE, 0, 3, 1, s_vita_rstick_choices, 4, NULL);
++    add("cyc.vita.front_touch", "Controls", "Front touch menu corner",
++        "Tap the top-right corner of the Vita touchscreen during gameplay to open or close this menu.",
++        RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL);
++    add("cyc.vita.rear_left", "Controls", "Rear touchpad (Left)",
++        "Action triggered by tapping or holding the left half of the rear touchpad.",
++        RECOMP_RUNTIME_UI_CHOICE, 0, 7, 1, s_vita_rear_choices, 8, NULL);
++    add("cyc.vita.rear_right", "Controls", "Rear touchpad (Right)",
++        "Action triggered by tapping or holding the right half of the rear touchpad.",
++        RECOMP_RUNTIME_UI_CHOICE, 0, 7, 1, s_vita_rear_choices, 8, NULL);
++
++    static const struct { const char *name; int kind; int index; } kVitaBinds[] = {
++        { "NES A (Jump)",        0, 0 },
++        { "NES B (Shoot)",       0, 1 },
++        { "NES Select",          0, 2 },
++        { "NES Start",           0, 3 },
++        { "NES Up",              0, 4 },
++        { "NES Down",            0, 5 },
++        { "NES Left",            0, 6 },
++        { "NES Right",           0, 7 },
++        { "Previous Weapon (L)", 1, 0 },
++        { "Next Weapon (R)",     1, 1 },
++        { "Open Menu",           2, CYC_SC_MENU },
++        { "Save-State Menu",     2, CYC_SC_STATE_MENU },
++        { "Rewind",              2, CYC_SC_REWIND },
++        { "Fast-Forward (Hold)", 2, CYC_SC_FAST_FORWARD },
++        { "Screenshot",          2, CYC_SC_SCREENSHOT },
++    };
++    s_vita_bind_count = 0;
++    for (size_t i = 0; i < sizeof(kVitaBinds) / sizeof(kVitaBinds[0]) && s_vita_bind_count < VITA_BIND_ROWS; ++i) {
++        VitaBindRow *r = &s_vita_binds[s_vita_bind_count];
++        snprintf(r->key, sizeof(r->key), "cyc.vita.bind.%d", s_vita_bind_count);
++        r->name = kVitaBinds[i].name;
++        if (kVitaBinds[i].kind == 1 && x && x->input_profile && x->input_profile->game_label[kVitaBinds[i].index])
++            r->name = x->input_profile->game_label[kVitaBinds[i].index];
++        r->kind = kVitaBinds[i].kind;
++        r->index = kVitaBinds[i].index;
++        add(r->key, "Controls", r->label, "Press \xE2\x9C\x95 to remap to any PS Vita button, combo, or stick direction.",
++            RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, NULL, 0, NULL);
++        s_vita_bind_count++;
++    }
++    add("cyc.vita.reset_controls", "Controls", "Reset to PS Vita defaults",
++        "Restore default PS Vita button, stick, and touchpad settings.",
++        RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, NULL, 0, NULL);
++#else
+     for (int i = 0; i < CYC_SC_COUNT; ++i) {
+         if (i == CYC_SC_DISK && !host->fds) continue;
+         snprintf(s_shortcut_key[i], sizeof(s_shortcut_key[i]), "cyc.shortcut.%d", i);
+         add(s_shortcut_key[i], "Controls", s_shortcut_label[i], "Change bindings in the launcher's Controls page.",
+             RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, NULL, 0, NULL);
+     }
++#endif
+     if (x && x->menu_items)
+         /* Game-defined additions follow the host's controls. */
+         for (size_t i = 0; i < x->menu_item_count; ++i)
+@@ -578,29 +779,65 @@ RecompRuntimeUi *cyc_ui_menu_create(const CycUiHost *host)
+         add("cyc.zapper.crosshair", "Zapper", "Crosshair", "Show the aiming marker.",
+             RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL);
+     }
++#ifdef __vita__
++    add("cyc.play_online", "Online", "Play Online",
++        "Online netplay is unavailable on PS Vita. Offline gameplay, local enhancements, save states, and rewind are active.",
++        RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, NULL, 0, NULL);
++    add("cyc.states", "System", "Save states",
++        "Browse twelve save slots with thumbnails (SELECT + L or Rear Touch Left).",
++        RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, NULL, 0, NULL);
++    add("cyc.rewind", "System", "Rewind",
++        "Choose an earlier moment and resume there (SELECT + R or Rear Touch Right).",
++        RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, NULL, 0, NULL);
++    add("cyc.rewind.enabled", "System", "Rewind recording",
++        "Keep a rolling in-memory history of recent moments for instant rewind.",
++        RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL);
++    add("cyc.rewind.depth", "System", "Rewind history depth",
++        "Maximum number of rewind snapshots kept in Vita memory (4 to 60).",
++        RECOMP_RUNTIME_UI_INT, 4, 60, 4, NULL, 0, NULL);
++    add("cyc.rewind.interval", "System", "Rewind snapshot interval (frames)",
++        "Frames between rewind snapshots. Higher values cover more time with less memory.",
++        RECOMP_RUNTIME_UI_INT, 1, 60, 1, NULL, 0, NULL);
++    add("cyc.quit", "System", "Quit", "Exit back to LiveArea.", RECOMP_RUNTIME_UI_ACTION,
++        0, 0, 0, NULL, 0, NULL);
++#else
+     add("cyc.quit", "System", "Quit", "Close the game (the disk save is written first).", RECOMP_RUNTIME_UI_ACTION,
+         0, 0, 0, NULL, 0, NULL);
+     add("cyc.states", "System", "Save states", "Browse twelve save slots with thumbnails (F7).", RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, NULL, 0, NULL);
+     add("cyc.rewind", "System", "Rewind", "Choose an earlier moment and resume there (F8).", RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, NULL, 0, NULL);
++#endif
+     refresh();
+ 
+     RecompRuntimeUiStandardConfig std;
+     memset(&std, 0, sizeof(std));
+     std.menu.title = host->title;
++#ifdef __vita__
++    std.menu.subtitle = "PLAYSTATION VITA";
++    std.menu.theme = "nes";
++    std.menu.accept_label = "\xE2\x9C\x95";
++    std.menu.back_label = "\xE2\x97\x8B";
++#else
+     std.menu.subtitle = host->fds ? "FAMICOM DISK SYSTEM" : "NES";
+     std.menu.theme = "nes";
+     std.menu.accept_label = "Enter / A";
+     std.menu.back_label = "Backspace / B";
++#endif
+     std.menu.callbacks.get_value = get_value;
+     std.menu.callbacks.set_value = set_value;
+     std.menu.callbacks.run_action = run_action;
+     std.menu.callbacks.is_enabled = is_enabled;
+     std.menu.callbacks.save = save;
+     std.menu.callbacks.visibility_changed = visibility;
++#ifdef __vita__
++    std.features = RECOMP_RUNTIME_UI_STANDARD_INTEGER_SCALE |
++                   RECOMP_RUNTIME_UI_STANDARD_AUDIO | RECOMP_RUNTIME_UI_STANDARD_VOLUME |
++                   RECOMP_RUNTIME_UI_STANDARD_RESUME;
++#else
+     std.features = RECOMP_RUNTIME_UI_STANDARD_FULLSCREEN | RECOMP_RUNTIME_UI_STANDARD_WINDOW_SCALE |
+                    RECOMP_RUNTIME_UI_STANDARD_INTEGER_SCALE |
+                    RECOMP_RUNTIME_UI_STANDARD_AUDIO | RECOMP_RUNTIME_UI_STANDARD_VOLUME |
+                    RECOMP_RUNTIME_UI_STANDARD_RESUME;
++#endif
+     if (x && x->view_modes && x->set_view_mode) {
+         std.features |= RECOMP_RUNTIME_UI_STANDARD_VIEW_MODE;
+         std.view_modes = x->view_modes;
+diff --git a/runner/cyc/hw_apu.c b/runner/cyc/hw_apu.c
+index 9aa7644..9caeeb2 100644
+--- a/runner/cyc/hw_apu.c
++++ b/runner/cyc/hw_apu.c
+@@ -413,6 +413,25 @@ size_t apu_audio_read(int16_t *out, size_t max)
+ 
+ static void audio_emit(double level)
+ {
++#ifdef __vita__
++    double out_level;
++    if (audio.console == CYC_CONSOLE_FAMICOM) {
++        double fam = audio.hp37_a * (audio.hp37_prev_out + level - audio.hp37_prev_in);
++        audio.hp37_prev_in = level;
++        audio.hp37_prev_out = fam;
++        out_level = fam;
++    } else {
++        double hp = audio.hp90_a * (audio.hp90_prev_out + level - audio.hp90_prev_in);
++        audio.hp90_prev_in = level;
++        audio.hp90_prev_out = hp;
++        double hp2 = audio.hp440_a * (audio.hp440_prev_out + hp - audio.hp440_prev_in);
++        audio.hp440_prev_in = hp;
++        audio.hp440_prev_out = hp2;
++        audio.lp_out += audio.lp_a * (hp2 - audio.lp_out);
++        out_level = audio.lp_out;
++    }
++    double s = out_level * 30000.0;
++#else
+     /* Both models run on every sample, so switching between them (at once,
+      * cyc_set_console) continues from the signal's history, not a stale one. */
+     double hp = audio.hp90_a * (audio.hp90_prev_out + level - audio.hp90_prev_in);
+@@ -426,10 +445,11 @@ static void audio_emit(double level)
+     audio.hp37_prev_in = level;
+     audio.hp37_prev_out = fam;
+     double s = (audio.console == CYC_CONSOLE_FAMICOM ? fam : audio.lp_out) * 30000.0;
++#endif
+     if (s > 32767) s = 32767;
+     if (s < -32768) s = -32768;
+-    uint32_t next = (audio.head + 1) % AUDIO_RING;
+-    if (next == audio.tail) audio.tail = (audio.tail + 1) % AUDIO_RING; /* overrun: drop the oldest */
++    uint32_t next = (audio.head + 1) & (AUDIO_RING - 1);
++    if (next == audio.tail) audio.tail = (audio.tail + 1) & (AUDIO_RING - 1); /* overrun: drop the oldest */
+     audio.ring[audio.head] = (int16_t)s;
+     audio.head = next;
+ }
+@@ -1155,8 +1175,10 @@ static unsigned advance_timer(uint16_t *timer, unsigned period, unsigned clocks)
+ {
+     if (clocks <= *timer) { *timer = (uint16_t)(*timer - clocks); return 0; }
+     unsigned after = clocks - *timer - 1;
+-    *timer = (uint16_t)(period - after % (period + 1));
+-    return 1 + after / (period + 1);
++    unsigned span = period + 1;
++    if (after < span) { *timer = (uint16_t)(period - after); return 1; }
++    *timer = (uint16_t)(period - after % span);
++    return 1 + after / span;
+ }
+ 
+ static unsigned constant_output_limit(unsigned limit)
+diff --git a/runner/cyc/hw_internal.h b/runner/cyc/hw_internal.h
+index 53db36b..9f75a94 100644
+--- a/runner/cyc/hw_internal.h
++++ b/runner/cyc/hw_internal.h
+@@ -273,7 +273,9 @@ HW_ALWAYS_INLINE uint32_t hw_cart_chr_index(uint16_t a)
+ {
+     if (hw_cart.mapper==5) return hw_cart_mmc5_chr_index(a);
+     uint32_t index = hw_cart.chr_off[(a >> 10) & 7] | (a & 0x3FF);
+-    return hw_cart.chr_ram && hw_cart.chr_len ? index % hw_cart.chr_len : index;
++    if (!hw_cart.chr_ram || !hw_cart.chr_len) return index;
++    uint32_t mask = hw_cart.chr_len - 1;
++    return (hw_cart.chr_len & mask) == 0 ? (index & mask) : (index % hw_cart.chr_len);
+ }
+ 
+ /* CIRAM A10 as the cartridge drives it, as a CIRAM index bit. */
+@@ -658,7 +660,26 @@ void     hw_cart_sound_reloaded(void);
+  * and hw_frame_done rises past hw_isolated_budget, which returns the running
+  * code to its scheduler. The caller restores the machine afterwards. */
+ extern bool     hw_isolated;
++extern bool     hw_isolated_ppu_dirty;
++extern bool     hw_isolated_apu_dirty;
++void cyc_snapshot_isolate_touch_ppu(void);
++void cyc_snapshot_isolate_touch_apu(void);
+ extern uint64_t hw_isolated_cycles, hw_isolated_budget;
++#ifdef __vita__
++typedef struct {
++    unsigned credit;
++    uint8_t *ram;
++    uint32_t bus_word;
++    uint32_t write_limit;
++    uint8_t  driven;
++    uint8_t  pad[3];
++    unsigned start;
++} CycVitaFastIv;
++extern CycVitaFastIv g_vita_iv;
++extern bool hw_code_watch_any;
++void cyc_vita_iv_sync(void);
++void cyc_vita_iv_arm(void);
++#endif
+ /* CPU stores to device registers (anything but RAM, PRG RAM or work RAM)
+  * while isolated. */
+ extern uint64_t hw_isolated_io_writes;
+diff --git a/runner/cyc/hw_machine.c b/runner/cyc/hw_machine.c
+index 4450fbc..42af413 100644
+--- a/runner/cyc/hw_machine.c
++++ b/runner/cyc/hw_machine.c
+@@ -7,6 +7,9 @@
+  * See hw_internal.h for the timing model.
+  */
+ #include "hw_internal.h"
++#ifdef __vita__
++#include "cyc_vita.h"
++#endif
+ #include "cpu6502.h"
+ 
+ #include "cyc_core.h"
+@@ -37,10 +40,45 @@ bool       hw_frame_end_hit;
+ int        hw_dma_stalls;
+ uint8_t    hw_code_watch[HW_CODE_BYTES];
+ bool       hw_isolated;
++bool       hw_isolated_ppu_dirty;
++bool       hw_isolated_apu_dirty;
++#ifdef __vita__
++CycVitaFastIv g_vita_iv;
++bool       hw_code_watch_any;
++void cyc_vita_iv_sync(void)
++{
++    unsigned used = g_vita_iv.start - g_vita_iv.credit;
++    if (used) {
++        hw_native_interval.credit -= used;
++        hw_native_interval.pending += used;
++        hw_native_interval.addr = (uint16_t)(g_vita_iv.bus_word & 0xFFFFu);
++        hw_native_interval.value = (uint8_t)((g_vita_iv.bus_word >> 16) & 0xFFu);
++        hw_native_interval.kind = (uint8_t)((g_vita_iv.bus_word >> 24) & 0xFFu);
++        hw_native_interval.driven = g_vita_iv.driven;
++    }
++    g_vita_iv.credit = g_vita_iv.start = 0;
++}
++void cyc_vita_iv_arm(void)
++{
++    if (hw_native_interval.enabled && hw_native_interval.credit &&
++        !hw_native_interval.irq_mask && !hw_rom_reads_live) {
++        g_vita_iv.credit = g_vita_iv.start = hw_native_interval.credit;
++        g_vita_iv.ram = hw_native_interval.ram;
++        g_vita_iv.bus_word = (uint32_t)hw_native_interval.addr |
++                             ((uint32_t)hw_native_interval.value << 16) |
++                             ((uint32_t)hw_native_interval.kind << 24);
++        g_vita_iv.driven = hw_native_interval.driven;
++        g_vita_iv.write_limit = (!hw_code_watch_any && !cyc_cpu_ram_write_policy) ? 0x2000u : 0u;
++    } else {
++        g_vita_iv.credit = g_vita_iv.start = 0;
++        g_vita_iv.write_limit = 0;
++    }
++}
++#endif
+ HwNativeInterval hw_native_interval;
+ uint64_t hw_native_interval_cycles, hw_native_interval_spans;
+ uint64_t hw_native_oam_cycles, hw_native_oam_spans;
+-#if NESRECOMP_ISOLATED_NATIVE
++#if NESRECOMP_ISOLATED_NATIVE || defined(__vita__)
+ uint64_t hw_native_isolated_cycles, hw_native_isolated_spans;
+ #endif
+ uint64_t   hw_isolated_cycles, hw_isolated_budget, hw_isolated_io_writes;
+@@ -336,7 +374,7 @@ static unsigned hr_oam_next;
+ 
+ static unsigned native_limit(bool transfer)
+ {
+-#if NESRECOMP_ISOLATED_NATIVE
++#if NESRECOMP_ISOLATED_NATIVE || defined(__vita__)
+     if (hw_isolated && !transfer) {
+         /* Memory-only guest service: no device clock, DMA or interrupt is
+          * sampled. Stop credit at the call budget; the next ordinary access
+@@ -397,7 +435,7 @@ void hw_native_begin(void)
+     hw_native_interval.wram_watch = hw_code_watch + HW_CODE_PRG_RAM;
+     hw_native_interval.wram_span = hw_cart.mapper == NES_FDS_MAPPER && hw_cart.wram && !NESRECOMP_PPU_FRAME
+         ? (uint16_t)(0xE000u - 0x6000u) : 0;
+-#if NESRECOMP_ISOLATED_NATIVE
++#if NESRECOMP_ISOLATED_NATIVE || defined(__vita__)
+     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !cyc_trace_enabled &&
+         (hw_isolated || !hw_pal()) && !hw_cart_native_decline() &&
+         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
+@@ -441,7 +479,7 @@ void hw_native_begin_checked_rom(void)
+     hw_native_begin();
+     if (!hw_prg_modified && !hw_prg_data_modified) return;
+     hw_native_interval.checked_prg = true;
+-#if NESRECOMP_ISOLATED_NATIVE
++#if NESRECOMP_ISOLATED_NATIVE || defined(__vita__)
+     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !cyc_trace_enabled &&
+         (hw_isolated || !hw_pal()) && !hw_cart_native_decline() &&
+         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
+@@ -461,6 +499,9 @@ void hw_native_begin_checked_rom(void)
+ static void hw_native_flush_site(unsigned site)
+ {
+     (void)site;
++#ifdef __vita__
++    if (g_vita_iv.start) cyc_vita_iv_sync();
++#endif
+     unsigned n = hw_native_pending_cycles();
+ #if NESRECOMP_HEADROOM_COUNTERS
+     unsigned fetched = hw_native_pending_fetches();
+@@ -473,7 +514,7 @@ static void hw_native_flush_site(unsigned site)
+         cpu_opcode_fetch = hw_native_interval.kind == HW_FETCH;
+         hw.data_bus = hw.internal_bus = hw_native_interval.value;
+         hw.data_driven = hw_native_interval.driven;
+-#if NESRECOMP_ISOLATED_NATIVE
++#if NESRECOMP_ISOLATED_NATIVE || defined(__vita__)
+         if (hw_isolated) {
+             hw_native_isolated_cycles += n;
+             ++hw_native_isolated_spans;
+@@ -481,7 +522,7 @@ static void hw_native_flush_site(unsigned site)
+ #endif
+         hw_native_interval_cycles += n;
+         ++hw_native_interval_spans;
+-#if NESRECOMP_ISOLATED_NATIVE
++#if NESRECOMP_ISOLATED_NATIVE || defined(__vita__)
+         }
+ #endif
+         HR_COUNT(hr_owner_native_fetches += fetched);
+@@ -508,6 +549,7 @@ bool hw_native_prepare(void)
+     hw_native_interval.credit = hw_native_interval_limit();
+     hw_native_interval.irq_mask = hw_native_interval.credit && hw.irq_line ? &cpu.i : NULL;
+     hw_native_interval.driven = hw.data_driven;
++    if (hw_native_interval.credit) hw_dma_stalls = 0;
+     return hw_native_interval.credit != 0;
+ }
+ 
+@@ -515,7 +557,7 @@ static void native_apu_cycle(void) { apu_clock(); }
+ 
+ void hw_native_interval_run(unsigned cycles)
+ {
+-#if NESRECOMP_ISOLATED_NATIVE
++#if NESRECOMP_ISOLATED_NATIVE || defined(__vita__)
+     if (hw_isolated) {
+         hw_isolated_cycles += cycles;
+         if (hw_isolated_cycles > hw_isolated_budget) hw_frame_done = true;
+@@ -687,6 +729,9 @@ bool hw_rom_reads_live;
+ void hw_rom_reads_refresh(void)
+ {
+     hw_rom_reads_live = hw_prg_data_modified || cyc_mod_rom_read_overrides != NULL;
++#ifdef __vita__
++    if (hw_rom_reads_live && g_vita_iv.start) cyc_vita_iv_sync();
++#endif
+ }
+ 
+ uint8_t hw_native_rom_value(uint16_t addr, uint8_t folded)
+@@ -779,6 +824,7 @@ uint8_t hw_bus_read(uint16_t addr)
+         hw.data_bus = hw.ram[addr & 0x7FF];
+         hw.data_driven = 1;
+     } else if (addr < 0x4000) {
++        if (hw_isolated) cyc_snapshot_isolate_touch_ppu();
+         hw.data_bus = ppu_read(addr);
+         hw.data_driven = 1;
+     } else if (addr >= 0x4020) {
+@@ -798,12 +844,14 @@ uint8_t hw_bus_read(uint16_t addr)
+     if (hw.cpu_addr >= 0x4000 && hw.cpu_addr <= 0x401F && (addr < 0x2000 || addr >= 0x4000)) {
+         unsigned reg = addr & 0x1F;
+         if (reg == 0x15) {
++            if (hw_isolated) cyc_snapshot_isolate_touch_apu();
+             /* Driven on the internal bus only; the data bus keeps its value. */
+             uint8_t status = apu_read_status();
+             if (cyc_trace_enabled) cyc_trace_access(addr, status, false);
+             return status;
+         }
+         if (reg == 0x16 || reg == 0x17) {
++            if (hw_isolated) cyc_snapshot_isolate_touch_apu();
+             uint8_t value = (uint8_t)(apu_read_controller((int)reg - 0x16) | (hw.data_bus & 0xE0));
+ #if NESRECOMP_PPU_NATIVE
+             /* The light sensor sees the picture drawn up to this access. */
+@@ -832,16 +880,21 @@ void hw_bus_write(uint16_t addr, uint8_t value)
+     if (hw_cart.mapper==5 && addr<0x4020) hw_cart_cpu_write(addr,value);
+     if (addr < 0x2000) hw_code_store(&hw.ram[addr & 0x7FF], addr & 0x7FF, value);
+     else if (addr < 0x4000) {
++        if (hw_isolated) cyc_snapshot_isolate_touch_ppu();
+         ppu_write(addr, value);
+         cyc_ring_push(CYC_EV_PPU_WRITE, (uint16_t)((addr & 7) | hw.tick << 8),
+                       (uint32_t)value | (uint32_t)ppu.dot << 8 | (uint32_t)ppu.scanline << 20);
+     }
+     else if (addr <= 0x4017) {
+-        if (hw_isolated && cyc_mod_apu_write_hook && addr != 0x4014 && addr != 0x4016)
+-            cyc_mod_apu_write_hook(addr, value, hw_isolated_cycles);
++        if (hw_isolated) {
++            cyc_snapshot_isolate_touch_apu();
++            if (cyc_mod_apu_write_hook && addr != 0x4014 && addr != 0x4016)
++                cyc_mod_apu_write_hook(addr, value, hw_isolated_cycles);
++        }
+         apu_write(addr, value);
+     }
+     else if (addr >= 0x4020) {
++        if (hw_isolated) cyc_snapshot_isolate_touch_ppu();
+ #if NESRECOMP_PPU_FRAME
+         frame_ppu_mapper_changed();
+ #endif
+@@ -1112,7 +1165,7 @@ void cyc_set_controller(int port, uint8_t buttons) { hw_set_controller(port, but
+ uint64_t cyc_cycle_count(void)
+ {
+ #if NESRECOMP_NATIVE_INTERVALS
+-#if NESRECOMP_ISOLATED_NATIVE
++#if NESRECOMP_ISOLATED_NATIVE || defined(__vita__)
+     if (hw_isolated) return hw.cycles; /* guest service time is not host/device time */
+ #endif
+     return hw.cycles + hw_native_pending_cycles();
+@@ -1196,10 +1249,18 @@ bool cyc_set_extra_scanlines(unsigned lines)
+     return true;
+ }
+ 
+-const uint16_t *cyc_frame_index(void) { return hw_frame_index; }
++const uint16_t *cyc_frame_index(void) {
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++#endif
++    return hw_frame_index;
++}
+ 
+ const uint32_t *cyc_frame_argb(void)
+ {
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++#endif
+     for (int i = 0; i < 256 * 240; i++) frame_argb[i] = hw_palette_argb[hw_frame_index[i] & 0x1FF];
+     return frame_argb;
+ }
+diff --git a/runner/cyc/hw_ppu.c b/runner/cyc/hw_ppu.c
+index 7099cc9..731535e 100644
+--- a/runner/cyc/hw_ppu.c
++++ b/runner/cyc/hw_ppu.c
+@@ -31,7 +31,10 @@
+ #define ppu_power_on reference_ppu_power_on
+ #define cyc_ppu_implementation reference_cyc_ppu_implementation
+ #endif
+-#include "hw_internal.h"
++#include "hw_internal.h"
++#ifdef __vita__
++#include "cyc_vita.h"
++#endif
+ 
+ #include "hw.h"
+ #include "cyc_mod.h"
+@@ -77,7 +80,12 @@ void cyc_picture_unobserved(unsigned source, bool unobserved)
+ }
+ 
+ const CycLine *cyc_frame_lines(void) { return hw_frame_lines; }
+-const uint8_t *cyc_frame_bg_opaque(void) { return hw_frame_bg; }
++const uint8_t *cyc_frame_bg_opaque(void) {
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++#endif
++    return hw_frame_bg;
++}
+ 
+ /* cyc_core.h CycLine, at dot 1 of visible line sl. */
+ static inline void capture_line(int sl)
+diff --git a/runner/cyc/hw_ppu_native.inc b/runner/cyc/hw_ppu_native.inc
+index 261cc45..777f1e6 100644
+--- a/runner/cyc/hw_ppu_native.inc
++++ b/runner/cyc/hw_ppu_native.inc
+@@ -35,6 +35,280 @@
+  * rendering, $2007 bus phases) is not modeled; see docs/NES_ENGINE_HLE.md.
+  */
+ 
++#ifdef __vita__
++#include "cyc_vita.h"
++#include <psp2/kernel/processmgr.h>
++uint64_t g_vita_ppu_us;
++bool     g_vita_perf_hud_on;
++
++typedef struct {
++    uint16_t line, xa, xb;
++    uint16_t high;
++    uint8_t  fx, mask, flags, cur_n;
++    uint8_t  raw_tiles, mirror_mode;
++    uint16_t v_start, bg_table;
++    uint32_t chr_off[8];
++    uint8_t  palette[32];
++    uint8_t  tile[34][4];
++    uint8_t  spr_lo[8], spr_hi[8], spr_attr[8], spr_x[8];
++} VitaPpuDrawCmd;
++
++typedef struct {
++    int start, end;
++} VitaPpuBatch;
++
++static VitaPpuDrawCmd s_vita_ppu_cmds[320];
++static VitaPpuBatch   s_vita_ppu_batches[4];
++static int            s_vita_ppu_count;
++static int            s_vita_ppu_dispatched;
++static uint8_t        s_vita_ciram_snap[2048];
++static bool           s_vita_ciram_dirty = true;
++static bool           s_vita_line_raw_valid;
++static uint16_t       s_vita_line_raw_v;
++static uint8_t        s_vita_line_raw_mirror;
++
++static void vita_ppu_exec_cmd(const VitaPpuDrawCmd *cmd)
++{
++    const unsigned off = (unsigned)cmd->line * 256u;
++    const unsigned xa = cmd->xa, xb = cmd->xb;
++    const unsigned fx = cmd->fx;
++    const uint16_t high = cmd->high;
++    const uint8_t mask = cmd->mask;
++    const bool show_bg8  = (cmd->flags & 1u) != 0;
++    const bool show_spr8 = (cmd->flags & 2u) != 0;
++    const bool spr       = (cmd->flags & 4u) != 0;
++    const bool cur_s0    = (cmd->flags & 8u) != 0;
++    const bool capture_bg = (cmd->flags & 16u) != 0;
++    const bool has_spr   = spr && cmd->cur_n != 0;
++
++    uint16_t *dst_idx = hw_frame_index + off;
++    uint8_t  *dst_bg  = hw_frame_bg + off;
++    uint16_t *dst_cap = cyc_background_frame + off;
++
++    uint16_t pal[32];
++    if (capture_bg) {
++        /* When the widescreen/no-flicker compositor owns presentation, it reads
++         * only cyc_background_frame + hw_frame_bg and renders all sprites itself
++         * from OAM. Skipping sprite compositing & hw_frame_index halves worker
++         * work and keeps PPU time flat regardless of sprite count. */
++        for (unsigned i = 0; i < 16; ++i) pal[i] = (uint16_t)((cmd->palette[i] & mask) | high);
++        const uint16_t p0 = pal[0];
++        if (cmd->raw_tiles) {
++            /* Fetch tiles 2..33 directly on Cores 1 & 2 from snapshotted CIRAM
++             * and immutable CHR ROM, expanding pixels on the fly. */
++            uint8_t tiles[34][4];
++            memcpy(tiles[0], cmd->tile[0], 8);
++            const uint8_t *ciram = s_vita_ciram_snap;
++            const uint8_t *chr = hw_cart.chr;
++            const uint32_t *chr_off = cmd->chr_off;
++            uint16_t v = cmd->v_start;
++            const unsigned table = cmd->bg_table;
++            const unsigned fine_y = (v >> 12) & 7u;
++            const uint8_t mm = cmd->mirror_mode;
++            const unsigned max_k = (xb + fx + 7u) >> 3;
++            const unsigned lim_k = max_k < 34u ? max_k : 34u;
++            if (mm == HW_MIRROR_HORIZONTAL) {
++                const uint16_t a10 = (v & 0x800u) ? 0x400u : 0u;
++                for (unsigned k = 2; k < lim_k; ++k) {
++                    uint8_t nt = ciram[(v & 0x3ffu) | a10];
++                    uint8_t at_byte = ciram[0x3c0u | ((v >> 4) & 0x38u) | ((v >> 2) & 7u) | a10];
++                    unsigned p = table | ((unsigned)nt << 4) | fine_y;
++                    const uint8_t *cp = chr + (chr_off[p >> 10] | (p & 0x3ffu));
++                    tiles[k][0] = cp[0];
++                    tiles[k][1] = cp[8];
++                    tiles[k][2] = (uint8_t)((at_byte >> (((v >> 4) & 4u) | (v & 2u))) & 3u);
++                    if ((v & 0x1fu) == 31u) v = (uint16_t)((v & 0xffe0u) ^ 0x0400u);
++                    else v++;
++                }
++            } else {
++                for (unsigned k = 2; k < lim_k; ++k) {
++                    uint16_t a10 = (mm == HW_MIRROR_VERTICAL) ? (v & 0x400u)
++                                 : (mm == HW_MIRROR_SCREEN_B ? 0x400u : 0u);
++                    uint8_t nt = ciram[(v & 0x3ffu) | a10];
++                    uint8_t at_byte = ciram[0x3c0u | ((v >> 4) & 0x38u) | ((v >> 2) & 7u) | a10];
++                    unsigned p = table | ((unsigned)nt << 4) | fine_y;
++                    const uint8_t *cp = chr + (chr_off[p >> 10] | (p & 0x3ffu));
++                    tiles[k][0] = cp[0];
++                    tiles[k][1] = cp[8];
++                    tiles[k][2] = (uint8_t)((at_byte >> (((v >> 4) & 4u) | (v & 2u))) & 3u);
++                    if ((v & 0x1fu) == 31u) v = (uint16_t)((v & 0xffe0u) ^ 0x0400u);
++                    else v++;
++                }
++            }
++            unsigned x = xa;
++            if (!show_bg8 && x < 8u) {
++                unsigned end8 = xb < 8u ? xb : 8u;
++                for (; x < end8; ++x) { dst_cap[x] = p0; dst_bg[x] = 0; }
++            }
++            while (x < xb) {
++                unsigned p = x + fx;
++                const uint8_t *tile = tiles[p >> 3];
++                unsigned bit_off = p & 7;
++                unsigned count = 8u - bit_off;
++                if (x + count > xb) count = xb - x;
++                unsigned lo = (unsigned)tile[0] << bit_off;
++                unsigned hi = (unsigned)tile[1] << bit_off;
++                if ((lo | hi) == 0 && count == 8) {
++                    uint16_t fill8[8] = { p0, p0, p0, p0, p0, p0, p0, p0 };
++                    memcpy(dst_cap + x, fill8, sizeof(fill8));
++                    memset(dst_bg + x, 0, 8);
++                    x += 8;
++                } else {
++                    const uint16_t *tpal = pal + ((unsigned)tile[2] << 2);
++                    for (unsigned n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
++                        unsigned c = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
++                        dst_cap[x] = c ? tpal[c] : p0;
++                        dst_bg[x] = c != 0;
++                    }
++                }
++            }
++            return;
++        }
++        const uint8_t (*t)[4] = cmd->tile;
++        unsigned x = xa;
++        if (!show_bg8 && x < 8u) {
++            unsigned end8 = xb < 8u ? xb : 8u;
++            for (; x < end8; ++x) {
++                dst_cap[x] = p0;
++                dst_bg[x] = 0;
++            }
++        }
++        while (x < xb) {
++            unsigned p = x + fx;
++            const uint8_t *tile = t[p >> 3];
++            unsigned bit_off = p & 7;
++            unsigned count = 8u - bit_off;
++            if (x + count > xb) count = xb - x;
++            unsigned lo = (unsigned)tile[0] << bit_off;
++            unsigned hi = (unsigned)tile[1] << bit_off;
++            if ((lo | hi) == 0 && count == 8) {
++                uint16_t fill8[8] = { p0, p0, p0, p0, p0, p0, p0, p0 };
++                memcpy(dst_cap + x, fill8, sizeof(fill8));
++                memset(dst_bg + x, 0, 8);
++                x += 8;
++            } else {
++                const uint16_t *tpal = pal + ((unsigned)tile[2] << 2);
++                for (unsigned n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
++                    unsigned c = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
++                    dst_cap[x] = c ? tpal[c] : p0;
++                    dst_bg[x] = c != 0;
++                }
++            }
++        }
++        return;
++    }
++
++    for (unsigned i = 0; i < 32; ++i) pal[i] = (uint16_t)((cmd->palette[i] & mask) | high);
++
++    uint8_t spr_row[256];
++    if (has_spr) {
++        memset(spr_row, 0, sizeof(spr_row));
++        for (int s = (int)cmd->cur_n - 1; s >= 0; --s) {
++            unsigned lo = cmd->spr_lo[s], hi = cmd->spr_hi[s];
++            if (!(lo | hi)) continue;
++            unsigned attr = cmd->spr_attr[s], sx = cmd->spr_x[s];
++            uint8_t base = (uint8_t)(((attr & 3) << 2) | ((attr & 0x20) ? 0x10 : 0) | (!s && cur_s0 ? 0x20 : 0));
++            for (unsigned j = 0; j < 8 && sx + j < 256; ++j) {
++                unsigned c = ((lo >> (7 - j)) & 1) | (((hi >> (7 - j)) & 1) << 1);
++                if (c) spr_row[sx + j] = (uint8_t)(base | c);
++            }
++        }
++    }
++
++    const uint8_t (*t)[4] = cmd->tile;
++    unsigned x = xa;
++    unsigned left_end = (!show_bg8 || !show_spr8) ? 8u : 0u;
++    if (left_end > xb) left_end = xb;
++    for (; x < left_end; ++x) {
++        unsigned p = x + fx, sh = 7 - (p & 7);
++        const uint8_t *tile = t[p >> 3];
++        unsigned c = show_bg8 ? (((tile[0] >> sh) & 1) | (((tile[1] >> sh) & 1) << 1)) : 0;
++        unsigned bgi = c ? (unsigned)(tile[2] << 2) | c : 0;
++        unsigned s = (has_spr && show_spr8) ? spr_row[x] : 0;
++        unsigned idx = (s & 3) && (!c || !(s & 0x10)) ? (0x10u | (s & 0x0fu)) : bgi;
++        dst_idx[x] = pal[idx];
++        dst_bg[x] = c != 0;
++        if (capture_bg) dst_cap[x] = pal[bgi];
++    }
++    const uint16_t p0 = pal[0];
++    while (x < xb) {
++        unsigned p = x + fx;
++        const uint8_t *tile = t[p >> 3];
++        unsigned bit_off = p & 7;
++        unsigned count = 8u - bit_off;
++        if (x + count > xb) count = xb - x;
++        unsigned lo = (unsigned)tile[0] << bit_off;
++        unsigned hi = (unsigned)tile[1] << bit_off;
++        unsigned attr = (unsigned)tile[2] << 2;
++        const uint16_t *tpal = pal + attr;
++        bool tile_spr = has_spr;
++        if (tile_spr && count == 8) {
++            uint32_t s0, s1;
++            memcpy(&s0, spr_row + x, 4);
++            memcpy(&s1, spr_row + x + 4, 4);
++            if ((s0 | s1) == 0) tile_spr = false;
++        }
++        if (!tile_spr) {
++            if ((lo | hi) == 0 && count == 8) {
++                uint16_t fill8[8] = { p0, p0, p0, p0, p0, p0, p0, p0 };
++                memcpy(dst_idx + x, fill8, sizeof(fill8));
++                memset(dst_bg + x, 0, 8);
++                if (capture_bg) memcpy(dst_cap + x, fill8, sizeof(fill8));
++                x += 8;
++            } else if (capture_bg) {
++                for (unsigned n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
++                    unsigned c = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
++                    uint16_t bg_val = c ? tpal[c] : p0;
++                    dst_idx[x] = bg_val;
++                    dst_cap[x] = bg_val;
++                    dst_bg[x] = c != 0;
++                }
++            } else {
++                for (unsigned n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
++                    unsigned c = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
++                    dst_idx[x] = c ? tpal[c] : p0;
++                    dst_bg[x] = c != 0;
++                }
++            }
++        } else if (capture_bg) {
++            for (unsigned n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
++                unsigned c = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
++                uint16_t bg_val = c ? tpal[c] : p0;
++                unsigned s = spr_row[x];
++                dst_idx[x] = (s & 3u) && (!c || !(s & 0x10u)) ? pal[0x10u | (s & 0x0fu)] : bg_val;
++                dst_cap[x] = bg_val;
++                dst_bg[x] = c != 0;
++            }
++        } else {
++            for (unsigned n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
++                unsigned c = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
++                uint16_t bg_val = c ? tpal[c] : p0;
++                unsigned s = spr_row[x];
++                dst_idx[x] = (s & 3u) && (!c || !(s & 0x10u)) ? pal[0x10u | (s & 0x0fu)] : bg_val;
++                dst_bg[x] = c != 0;
++            }
++        }
++    }
++}
++
++static void vita_ppu_batch_run(void *arg)
++{
++    const VitaPpuBatch *b = (const VitaPpuBatch *)arg;
++    for (int i = b->start; i < b->end; ++i)
++        vita_ppu_exec_cmd(&s_vita_ppu_cmds[i]);
++}
++
++void cyc_vita_ppu_flush(void)
++{
++    if (!s_vita_ppu_count) return;
++    cyc_vita_worker_wait(0);
++    cyc_vita_worker_wait(1);
++    for (int i = s_vita_ppu_dispatched; i < s_vita_ppu_count; ++i)
++        vita_ppu_exec_cmd(&s_vita_ppu_cmds[i]);
++    s_vita_ppu_count = 0;
++    s_vita_ppu_dispatched = 0;
++}
++#endif
+ bool        ppu_native_on;
+ uint64_t    ppu_native_deadline = UINT64_MAX;
+ HwPpuRaster hw_ppu_raster;
+@@ -86,11 +360,27 @@ static inline unsigned pn_step(void) { return hw_pal() ? 5u : 4u; }
+ static inline unsigned pn_m0(void) { return hw_pal() ? 5u - ppu.nat.phase0 : 4u - hw.align; }
+ static inline uint64_t pn_target(uint64_t master)
+ {
+-    unsigned m0 = pn_m0();
+-    return master > m0 ? (master - m0 - 1) / pn_step() + 2 : 1;
++    if (!hw_pal()) {
++        unsigned m0 = 4u - hw.align;
++        return master > m0 ? ((master - m0 - 1) >> 2) + 2 : 1;
++    }
++    unsigned m0 = 5u - ppu.nat.phase0;
++    return master > m0 ? (master - m0 - 1) / 5u + 2 : 1;
++}
++static inline uint64_t pn_clock_tick(uint64_t clock)
++{
++    if (!hw_pal()) return (4u - hw.align) + ((clock - 1) << 2);
++    return (5u - ppu.nat.phase0) + 5u * (clock - 1);
++}
++static inline uint64_t pn_clock_cycle(uint64_t clock)
++{
++    if (!hw_pal()) {
++        uint64_t num = clock - (hw.align != 0);
++        if (num <= UINT32_MAX) return (uint32_t)num / 3u;
++        return num / 3u;
++    }
++    return pn_clock_tick(clock) >> 4;
+ }
+-static inline uint64_t pn_clock_tick(uint64_t clock) { return pn_m0() + pn_step() * (clock - 1); }
+-static inline uint64_t pn_clock_cycle(uint64_t clock) { return pn_clock_tick(clock) / pn_tpc(); }
+ /* Master tick of a CPU access: run inside hw_cycle_start/finish, where the
+  * cycle counter still holds the previous cycle (see hw_machine.c). */
+ static inline uint64_t pn_access_master(void) { return (hw.cycles + 1) * pn_tpc() + hw.tick; }
+@@ -144,6 +434,10 @@ static void pn_vram_write(uint16_t a, uint8_t value)
+     if (a >= 0x3f00) {
+         ppu.palette[a & ((a & 3) ? 0x1f : 0x0f)] = value & 0x3f;
+     } else if (a >= 0x2000) {
++#ifdef __vita__
++        if (s_vita_ppu_count > 0) cyc_vita_ppu_flush();
++        s_vita_ciram_dirty = true;
++#endif
+         if (!hw_cart_nt_write(a, value)) ppu.ciram[(a & 0x3ff) | hw_cart_ciram_a10(a)] = value;
+     } else if (hw_cart.chr_ciram >> (a >> 10) & 1) {
+         ppu.ciram[hw_cart.chr_off[a >> 10] | (a & 0x3ff)] = value;
+@@ -376,24 +670,215 @@ static void pn_draw(unsigned line, unsigned xa, unsigned xb, uint64_t ls)
+     if (hw_pal()) emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
+     uint16_t high = (uint16_t)(emphasis << 6);
+     uint8_t mask = ppu.greyscale ? 0x30 : 0x3f;
+-    bool grey = ppu.greyscale != 0;
++    bool capture_bg = cyc_background_enabled;
+     HR_COUNT(if (!xa) ++pn_hr_lines_drawn);
++#ifdef __vita__
++    if (s_vita_ppu_count > 0 && line < s_vita_ppu_cmds[s_vita_ppu_count - 1].line) cyc_vita_ppu_flush();
++    if (cyc_vita_workers_ready() && !hw_isolated && pn_rendering() && !hw_zapper.port &&
++        !hw_ppu_raster.head_valid && ppu.show_bg && s_vita_ppu_count < 320) {
++        if (s_vita_line_raw_valid && capture_bg && s_vita_ciram_dirty) {
++            cyc_vita_worker_wait(0);
++            cyc_vita_worker_wait(1);
++            memcpy(s_vita_ciram_snap, ppu.ciram, sizeof(s_vita_ciram_snap));
++            s_vita_ciram_dirty = false;
++        }
++        VitaPpuDrawCmd *c = &s_vita_ppu_cmds[s_vita_ppu_count++];
++        c->line = (uint16_t)line;
++        c->xa = (uint16_t)xa;
++        c->xb = (uint16_t)xb;
++        c->high = high;
++        c->fx = ppu.fine_x;
++        c->mask = mask;
++        c->flags = (uint8_t)((ppu.show_bg8 ? 1u : 0u) | (ppu.show_spr8 ? 2u : 0u) |
++                             (ppu.show_spr ? 4u : 0u) | (ppu.nat.cur_s0 ? 8u : 0u) |
++                             (capture_bg ? 16u : 0u));
++        c->cur_n = (ppu.show_spr && !capture_bg) ? ppu.nat.cur_n : 0;
++        memcpy(c->palette, ppu.palette, capture_bg ? 16 : 32);
++        if (s_vita_line_raw_valid && capture_bg) {
++            c->raw_tiles = 1;
++            c->mirror_mode = s_vita_line_raw_mirror;
++            c->v_start = s_vita_line_raw_v;
++            c->bg_table = (uint16_t)((unsigned)ppu.bg_table << 12);
++            memcpy(c->chr_off, hw_cart.chr_off, sizeof(c->chr_off));
++            memcpy(c->tile[0], hw_ppu_raster.tile[hw_ppu_raster.cur][0], 8);
++            s_vita_line_raw_valid = false;
++            if (off + xb == 256u * 240u) {
++                cyc_background_pipe[3] = ppu.palette[0] & 0x3f;
++                cyc_background_valid = true;
++            }
++        } else {
++            c->raw_tiles = 0;
++            s_vita_line_raw_valid = false;
++            memcpy(c->tile, hw_ppu_raster.tile[hw_ppu_raster.cur], sizeof(c->tile));
++            if (c->cur_n) {
++                memcpy(c->spr_lo, ppu.nat.cur_lo, c->cur_n);
++                memcpy(c->spr_hi, ppu.nat.cur_hi, c->cur_n);
++                memcpy(c->spr_attr, ppu.nat.cur_attr, c->cur_n);
++                memcpy(c->spr_x, ppu.nat.cur_x, c->cur_n);
++            }
++            if (capture_bg && xb > xa) {
++                unsigned lx = xb - 1;
++                unsigned p = lx + ppu.fine_x, sh = 7 - (p & 7);
++                const uint8_t *tile = c->tile[p >> 3];
++                unsigned px = (lx < 8 && !ppu.show_bg8) ? 0 : (((tile[0] >> sh) & 1u) | (((tile[1] >> sh) & 1u) << 1));
++                unsigned last_bgi = px ? ((unsigned)(tile[2] << 2) | px) : 0;
++                cyc_background_pipe[3] = ppu.palette[last_bgi] & 0x3f;
++                if (off + xb == 256u * 240u) cyc_background_valid = true;
++            }
++        }
++        /* Stream completed 60-line bands alternately to Cores 1 and 2 while Core 0 keeps emulating. */
++        if (xb == 256 && s_vita_ppu_dispatched < s_vita_ppu_count) {
++            if (line == 59 && s_vita_ppu_dispatched == 0) {
++                s_vita_ppu_batches[0] = (VitaPpuBatch){ 0, s_vita_ppu_count };
++                s_vita_ppu_dispatched = s_vita_ppu_count;
++                cyc_vita_worker_submit(0, vita_ppu_batch_run, &s_vita_ppu_batches[0]);
++            } else if (line == 119) {
++                s_vita_ppu_batches[1] = (VitaPpuBatch){ s_vita_ppu_dispatched, s_vita_ppu_count };
++                s_vita_ppu_dispatched = s_vita_ppu_count;
++                cyc_vita_worker_submit(1, vita_ppu_batch_run, &s_vita_ppu_batches[1]);
++            } else if (line == 179) {
++                cyc_vita_worker_wait(0);
++                s_vita_ppu_batches[2] = (VitaPpuBatch){ s_vita_ppu_dispatched, s_vita_ppu_count };
++                s_vita_ppu_dispatched = s_vita_ppu_count;
++                cyc_vita_worker_submit(0, vita_ppu_batch_run, &s_vita_ppu_batches[2]);
++            } else if (line == 239) {
++                cyc_vita_worker_wait(1);
++                s_vita_ppu_batches[3] = (VitaPpuBatch){ s_vita_ppu_dispatched, s_vita_ppu_count };
++                s_vita_ppu_dispatched = s_vita_ppu_count;
++                cyc_vita_worker_submit(1, vita_ppu_batch_run, &s_vita_ppu_batches[3]);
++            }
++        }
++        return;
++    }
++    cyc_vita_ppu_flush();
++#endif
++    uint16_t *dst_idx = hw_frame_index + off;
++    uint8_t  *dst_bg  = hw_frame_bg + off;
++    uint16_t *dst_cap = cyc_background_frame + off;
+     if (!pn_rendering()) {
+         uint8_t addr = 0;
+         if ((ppu.v & 0x3f00) == 0x3f00) { addr = (uint8_t)(ppu.v & 0x1f); if (!(addr & 3)) addr &= 0x0f; }
+         uint8_t c = ppu.palette[addr] & 0x3f;
+-        for (unsigned x = xa; x < xb; ++x) {
+-            hw_frame_index[off + x] = (uint16_t)((c & mask) | high);
+-            hw_frame_bg[off + x] = 0;
+-            if (cyc_background_enabled) { cyc_background_pipe[3] = c; cyc_render_background_output(off + x, emphasis, grey); }
+-            if (hw_zapper.port) { hw_zapper.dots = pn.zbase + ls + x + 4; hw_zapper_pixel((int)x, (int)line, hw_frame_index[off + x]); }
++        uint16_t out = (uint16_t)((c & mask) | high);
++        if (!hw_zapper.port) {
++            for (unsigned x = xa; x < xb; ++x) dst_idx[x] = out;
++            memset(dst_bg + xa, 0, xb - xa);
++            if (capture_bg) {
++                for (unsigned x = xa; x < xb; ++x) dst_cap[x] = out;
++                cyc_background_pipe[3] = c;
++                if (off + xb == 256u * 240u) cyc_background_valid = true;
++            }
++        } else {
++            for (unsigned x = xa; x < xb; ++x) {
++                dst_idx[x] = out;
++                dst_bg[x] = 0;
++                if (capture_bg) dst_cap[x] = out;
++                hw_zapper.dots = pn.zbase + ls + x + 4;
++                hw_zapper_pixel((int)x, (int)line, out);
++            }
++            if (capture_bg) {
++                cyc_background_pipe[3] = c;
++                if (off + xb == 256u * 240u) cyc_background_valid = true;
++            }
+         }
+         return;
+     }
+-    if (!pn.row_valid) pn_object_row();
++    bool bg = ppu.show_bg, spr = ppu.show_spr;
++    bool has_spr = spr && ppu.nat.cur_n != 0;
++    if (has_spr && !pn.row_valid) pn_object_row();
+     const uint8_t (*t)[4] = hw_ppu_raster.tile[hw_ppu_raster.cur];
+     unsigned fx = ppu.fine_x;
+-    bool bg = ppu.show_bg, spr = ppu.show_spr;
++    uint16_t pal[32];
++    for (unsigned i = 0; i < 32; ++i) pal[i] = (uint16_t)((ppu.palette[i] & mask) | high);
++
++    if (!hw_zapper.port && !hw_ppu_raster.head_valid && bg) {
++        unsigned x = xa;
++        unsigned left_end = (!ppu.show_bg8 || !ppu.show_spr8) ? 8u : 0u;
++        if (left_end > xb) left_end = xb;
++        for (; x < left_end; ++x) {
++            unsigned p = x + fx, sh = 7 - (p & 7);
++            const uint8_t *tile = t[p >> 3];
++            unsigned c = ppu.show_bg8 ? (((tile[0] >> sh) & 1) | (((tile[1] >> sh) & 1) << 1)) : 0;
++            unsigned bgi = c ? (unsigned)(tile[2] << 2) | c : 0;
++            unsigned s = (has_spr && ppu.show_spr8) ? pn.row[x] : 0;
++            unsigned idx = (s & 3) && (!c || !(s & 0x10)) ? (0x10u | (s & 0x0fu)) : bgi;
++            dst_idx[x] = pal[idx];
++            dst_bg[x] = c != 0;
++            if (capture_bg) dst_cap[x] = pal[bgi];
++        }
++        const uint8_t *spr_row = pn.row;
++        const uint16_t p0 = pal[0];
++        while (x < xb) {
++            unsigned p = x + fx;
++            const uint8_t *tile = t[p >> 3];
++            unsigned bit_off = p & 7;
++            unsigned count = 8u - bit_off;
++            if (x + count > xb) count = xb - x;
++            unsigned lo = (unsigned)tile[0] << bit_off;
++            unsigned hi = (unsigned)tile[1] << bit_off;
++            unsigned attr = (unsigned)tile[2] << 2;
++            const uint16_t *tpal = pal + attr;
++            bool tile_spr = has_spr;
++            if (tile_spr && count == 8) {
++                uint32_t s0, s1;
++                memcpy(&s0, spr_row + x, 4);
++                memcpy(&s1, spr_row + x + 4, 4);
++                if ((s0 | s1) == 0) tile_spr = false;
++            }
++            if (!tile_spr) {
++                if ((lo | hi) == 0 && count == 8) {
++                    uint16_t fill8[8] = { p0, p0, p0, p0, p0, p0, p0, p0 };
++                    memcpy(dst_idx + x, fill8, sizeof(fill8));
++                    memset(dst_bg + x, 0, 8);
++                    if (capture_bg) memcpy(dst_cap + x, fill8, sizeof(fill8));
++                    x += 8;
++                } else if (capture_bg) {
++                    for (unsigned n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
++                        unsigned c = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
++                        uint16_t bg_val = c ? tpal[c] : p0;
++                        dst_idx[x] = bg_val;
++                        dst_cap[x] = bg_val;
++                        dst_bg[x] = c != 0;
++                    }
++                } else {
++                    for (unsigned n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
++                        unsigned c = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
++                        dst_idx[x] = c ? tpal[c] : p0;
++                        dst_bg[x] = c != 0;
++                    }
++                }
++            } else if (capture_bg) {
++                for (unsigned n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
++                    unsigned c = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
++                    uint16_t bg_val = c ? tpal[c] : p0;
++                    unsigned s = spr_row[x];
++                    dst_idx[x] = (s & 3u) && (!c || !(s & 0x10u)) ? pal[0x10u | (s & 0x0fu)] : bg_val;
++                    dst_cap[x] = bg_val;
++                    dst_bg[x] = c != 0;
++                }
++            } else {
++                for (unsigned n = 0; n < count; ++n, ++x, lo <<= 1, hi <<= 1) {
++                    unsigned c = ((lo >> 7) & 1u) | ((hi >> 6) & 2u);
++                    uint16_t bg_val = c ? tpal[c] : p0;
++                    unsigned s = spr_row[x];
++                    dst_idx[x] = (s & 3u) && (!c || !(s & 0x10u)) ? pal[0x10u | (s & 0x0fu)] : bg_val;
++                    dst_bg[x] = c != 0;
++                }
++            }
++        }
++        if (capture_bg && xb > xa) {
++            unsigned lx = xb - 1;
++            unsigned p = lx + fx, sh = 7 - (p & 7);
++            const uint8_t *tile = t[p >> 3];
++            unsigned c = (lx < 8 && !ppu.show_bg8) ? 0 : (((tile[0] >> sh) & 1u) | (((tile[1] >> sh) & 1u) << 1));
++            unsigned last_bgi = c ? ((unsigned)(tile[2] << 2) | c) : 0;
++            cyc_background_pipe[3] = ppu.palette[last_bgi] & 0x3f;
++            if (off + xb == 256u * 240u) cyc_background_valid = true;
++        }
++        return;
++    }
++
++    unsigned last_bgi = 0;
+     for (unsigned x = xa; x < xb; ++x) {
+         unsigned p = x + fx, sh = 7 - (p & 7);
+         const uint8_t *tile = t[p >> 3];
+@@ -405,17 +890,19 @@ static void pn_draw(unsigned line, unsigned xa, unsigned xb, uint64_t ls)
+             if (!c) bgi = 0;
+         }
+         if (!bg || (x < 8 && !ppu.show_bg8)) c = bgi = 0;
+-        unsigned s = spr && (x >= 8 || ppu.show_spr8) ? pn.row[x] : 0;
++        unsigned s = has_spr && (x >= 8 || ppu.show_spr8) ? pn.row[x] : 0;
+         unsigned idx = (s & 3) && (!c || !(s & 0x10)) ? 0x10u | (s & 0x0f) : bgi;
+-        uint16_t out = (uint16_t)((ppu.palette[idx] & mask) | high);
+-        hw_frame_index[off + x] = out;
+-        hw_frame_bg[off + x] = c != 0;
+-        if (cyc_background_enabled) {
+-            cyc_background_pipe[3] = ppu.palette[bgi] & 0x3f;
+-            cyc_render_background_output(off + x, emphasis, grey);
+-        }
++        uint16_t out = pal[idx];
++        dst_idx[x] = out;
++        dst_bg[x] = c != 0;
++        if (capture_bg) dst_cap[x] = pal[bgi];
++        last_bgi = bgi;
+         if (hw_zapper.port) { hw_zapper.dots = pn.zbase + ls + x + 4; hw_zapper_pixel((int)x, (int)line, out); }
+     }
++    if (capture_bg && xb > xa) {
++        cyc_background_pipe[3] = ppu.palette[last_bgi] & 0x3f;
++        if (off + xb == 256u * 240u) cyc_background_valid = true;
++    }
+ }
+ 
+ /* ---- spans ---- */
+@@ -448,7 +935,8 @@ static void pn_pipe_toggle(bool on)
+     HwPpuRaster *R = &hw_ppu_raster;
+     if (!R->on) return;
+     uint64_t rel = ppu.nat.synced - ppu.nat.frame_base;
+-    unsigned r = (unsigned)(rel / PN_LINE), d = (unsigned)(rel % PN_LINE);
++    unsigned rel32 = (unsigned)rel;
++    unsigned r = rel32 / PN_LINE, d = rel32 - r * PN_LINE;
+     unsigned phys = pn_phys(r, pn_extra()), pre = (unsigned)hw_prerender_line();
+     if (phys >= 240 && phys != pre) return;
+     if (!on) {
+@@ -538,6 +1026,153 @@ static void pn_sprite0(unsigned xa, unsigned xb, uint64_t ls)
+  * on: fetches, scroll increments, object evaluation and fetch. */
+ static void pn_render_span(unsigned line, unsigned d0, unsigned d1, uint64_t ls, bool pre, bool draw)
+ {
++    if (d0 == 0 && d1 == PN_LINE && !pre && draw && pn.plain_nt && pn.plain_chr &&
++        !hw_cart.chr_ciram && !hw_cart.chr_ram && hw_cart.mapper != 5 &&
++        ppu.nat.vprev_at < ls && ppu.nat.tableprev_at < ls) {
++        HwPpuRaster *R = &hw_ppu_raster;
++        uint8_t (*tiles)[4] = R->tile[R->cur];
++        const uint8_t *ciram = ppu.ciram;
++        const uint8_t *chr = hw_cart.chr;
++        const uint32_t *chr_off = hw_cart.chr_off;
++        uint16_t v = ppu.v;
++        unsigned table = (unsigned)ppu.bg_table << 12;
++        unsigned fine_y = (v >> 12) & 7u;
++        bool cur_s0 = ppu.nat.cur_s0 != 0;
++        unsigned cur_s0k = ppu.nat.cur_s0k;
++        uint8_t nt = 0, at = 0, lo = 0;
++        const bool std_mirror = !hw_cart.info.four_screen &&
++            hw_cart.mapper != 24 && hw_cart.mapper != 26 && hw_cart.mapper != 118 &&
++            hw_cart.mapper != 158 && hw_cart.mapper != 95 && hw_cart.mapper != 19 &&
++            hw_cart.mapper != 207;
++        const int mirror_mode = std_mirror ? (int)hw_cart.mirroring : -1;
++#ifdef __vita__
++        /* Defer all 32 background tile fetches (CIRAM + CHR ROM) to Cores 1 & 2
++         * when no sprite-0 hit check is needed on this scanline. */
++        if (!cur_s0 && mirror_mode >= 0 && cyc_vita_workers_ready() && !hw_isolated &&
++            !hw_zapper.port && !hw_ppu_raster.head_valid && ppu.show_bg &&
++            cyc_background_enabled && !pn.fetch_always && s_vita_ppu_count < 320) {
++            s_vita_line_raw_valid = true;
++            s_vita_line_raw_v = v;
++            s_vita_line_raw_mirror = (uint8_t)mirror_mode;
++            /* 32 coarse-X increments wrap coarse-X back and flip bit 10 exactly once. */
++            ppu.v = (uint16_t)((v ^ 0x0400u) & 0x7fffu);
++            R->loaded[R->cur] |= UINT64_C(0xFFFFFFFF) << 2;
++            pn_evaluate(line, ls);
++            pn_incy();
++            ppu.v = (uint16_t)((ppu.v & 0x7be0) | (ppu.t & 0x041f));
++            ppu.oam_addr = 0;
++            if (ppu.nat.next_s0) pn_fetch_object(line, 0);
++            if (line < 239) {
++                uint8_t (*ntiles)[4] = R->tile[R->cur ^ 1u];
++                v = ppu.v;
++                fine_y = (v >> 12) & 7u;
++                bool next_s0 = ppu.nat.next_s0 != 0;
++                unsigned next_s0k = ppu.nat.next_s0k;
++                for (unsigned k = 0; k < 2; ++k) {
++                    uint16_t a10 = (mirror_mode == HW_MIRROR_HORIZONTAL) ? ((v & 0x800u) ? 0x400u : 0u)
++                                 : (mirror_mode == HW_MIRROR_VERTICAL) ? (v & 0x400u)
++                                 : (mirror_mode == HW_MIRROR_SCREEN_B ? 0x400u : 0u);
++                    nt = ciram[(v & 0x3ffu) | a10];
++                    uint8_t at_byte = ciram[0x3c0u | ((v >> 4) & 0x38u) | ((v >> 2) & 7u) | a10];
++                    at = (uint8_t)((at_byte >> (((v >> 4) & 4u) | (v & 2u))) & 3u);
++                    unsigned p = table | ((unsigned)nt << 4) | fine_y;
++                    const uint8_t *cp = chr + (chr_off[p >> 10] | (p & 0x3ffu));
++                    lo = cp[0];
++                    uint8_t hi = cp[8];
++                    ntiles[k][0] = lo;
++                    ntiles[k][1] = hi;
++                    ntiles[k][2] = at;
++                    if (next_s0 && k >= next_s0k && k < next_s0k + 3u)
++                        ppu.nat.next_s0m[k - next_s0k] = (uint8_t)(lo | hi);
++                    if ((v & 0x1fu) == 31u) v = (uint16_t)((v & 0xffe0u) ^ 0x0400u);
++                    else v++;
++                }
++                ppu.v = (uint16_t)(v & 0x7fffu);
++                R->nt = nt; R->at = at; R->lo = lo; R->fill = at;
++                R->loaded[R->cur ^ 1u] |= 3u;
++            } else {
++                pn_bg_slot(0, true, 320, d0, d1, false, ls);
++                pn_incx();
++                pn_bg_slot(1, true, 328, d0, d1, false, ls);
++                pn_incx();
++            }
++            return;
++        }
++        s_vita_line_raw_valid = false;
++#endif
++        for (unsigned k = 2; k < 34; ++k) {
++            uint16_t a10;
++            if (mirror_mode == HW_MIRROR_HORIZONTAL) a10 = (v & 0x800u) ? 0x400u : 0u;
++            else if (mirror_mode == HW_MIRROR_VERTICAL) a10 = v & 0x400u;
++            else a10 = hw_cart_ciram_a10((uint16_t)(0x2000u | (v & 0x0fffu)));
++            nt = ciram[(v & 0x3ffu) | a10];
++            uint8_t at_byte = ciram[0x3c0u | ((v >> 4) & 0x38u) | ((v >> 2) & 7u) | a10];
++            at = (uint8_t)((at_byte >> (((v >> 4) & 4u) | (v & 2u))) & 3u);
++            unsigned p = table | ((unsigned)nt << 4) | fine_y;
++            const uint8_t *cp = chr + (chr_off[p >> 10] | (p & 0x3ffu));
++            lo = cp[0];
++            uint8_t hi = cp[8];
++            tiles[k][0] = lo;
++            tiles[k][1] = hi;
++            tiles[k][2] = at;
++            if (cur_s0 && k >= cur_s0k && k < cur_s0k + 3u)
++                ppu.nat.cur_s0m[k - cur_s0k] = (uint8_t)(lo | hi);
++            if ((v & 0x1fu) == 31u) v = (uint16_t)((v & 0xffe0u) ^ 0x0400u);
++            else v++;
++        }
++        ppu.v = (uint16_t)(v & 0x7fffu);
++        R->nt = nt; R->at = at; R->lo = lo; R->fill = at;
++        R->loaded[R->cur] |= UINT64_C(0xFFFFFFFF) << 2;
++        pn_evaluate(line, ls);
++        pn_incy();
++        ppu.v = (uint16_t)((ppu.v & 0x7be0) | (ppu.t & 0x041f));
++        ppu.oam_addr = 0;
++#ifdef __vita__
++        if (cyc_background_enabled && !hw_zapper.port && !pn.fetch_always) {
++            if (ppu.nat.next_s0) pn_fetch_object(line, 0);
++        } else {
++            for (unsigned s = 0; s < ppu.nat.next_n; ++s) pn_fetch_object(line, s);
++        }
++#else
++        for (unsigned s = 0; s < ppu.nat.next_n; ++s) pn_fetch_object(line, s);
++#endif
++        if (line < 239) {
++            uint8_t (*ntiles)[4] = R->tile[R->cur ^ 1u];
++            v = ppu.v;
++            fine_y = (v >> 12) & 7u;
++            bool next_s0 = ppu.nat.next_s0 != 0;
++            unsigned next_s0k = ppu.nat.next_s0k;
++            for (unsigned k = 0; k < 2; ++k) {
++                uint16_t a10;
++                if (mirror_mode == HW_MIRROR_HORIZONTAL) a10 = (v & 0x800u) ? 0x400u : 0u;
++                else if (mirror_mode == HW_MIRROR_VERTICAL) a10 = v & 0x400u;
++                else a10 = hw_cart_ciram_a10((uint16_t)(0x2000u | (v & 0x0fffu)));
++                nt = ciram[(v & 0x3ffu) | a10];
++                uint8_t at_byte = ciram[0x3c0u | ((v >> 4) & 0x38u) | ((v >> 2) & 7u) | a10];
++                at = (uint8_t)((at_byte >> (((v >> 4) & 4u) | (v & 2u))) & 3u);
++                unsigned p = table | ((unsigned)nt << 4) | fine_y;
++                const uint8_t *cp = chr + (chr_off[p >> 10] | (p & 0x3ffu));
++                lo = cp[0];
++                uint8_t hi = cp[8];
++                ntiles[k][0] = lo;
++                ntiles[k][1] = hi;
++                ntiles[k][2] = at;
++                if (next_s0 && k >= next_s0k && k < next_s0k + 3u)
++                    ppu.nat.next_s0m[k - next_s0k] = (uint8_t)(lo | hi);
++                if ((v & 0x1fu) == 31u) v = (uint16_t)((v & 0xffe0u) ^ 0x0400u);
++                else v++;
++            }
++            ppu.v = (uint16_t)(v & 0x7fffu);
++            R->nt = nt; R->at = at; R->lo = lo; R->fill = at;
++            R->loaded[R->cur ^ 1u] |= 3u;
++        } else {
++            pn_bg_slot(0, true, 320, d0, d1, false, ls);
++            pn_incx();
++            pn_bg_slot(1, true, 328, d0, d1, false, ls);
++            pn_incx();
++        }
++        return;
++    }
+     bool draw_cur = draw && !pre;
+     if (d0 <= 256 && d1 > 2) {
+         for (unsigned j = d0 >= 8 ? (d0 - 1) / 8 : 0; j < 32; ++j) {
+@@ -632,12 +1267,23 @@ static void pn_line_end(unsigned r)
+     }
+     unsigned extra = pn_extra(), phys = pn_phys(r, extra), pre = (unsigned)hw_prerender_line();
+     if (phys < 240 || phys == pre) {
+-        ppu.nat.cur_n = ppu.nat.next_n; ppu.nat.cur_s0 = ppu.nat.next_s0; ppu.nat.cur_s0k = ppu.nat.next_s0k;
+-        memcpy(ppu.nat.cur_attr, ppu.nat.next_attr, 8); memcpy(ppu.nat.cur_x, ppu.nat.next_x, 8);
+-        memcpy(ppu.nat.cur_lo, ppu.nat.next_lo, 8); memcpy(ppu.nat.cur_hi, ppu.nat.next_hi, 8);
+-        memcpy(ppu.nat.cur_s0m, ppu.nat.next_s0m, 3);
++        unsigned next_n = ppu.nat.next_n;
++        ppu.nat.cur_n = (uint8_t)next_n;
++        ppu.nat.cur_s0 = ppu.nat.next_s0;
++        ppu.nat.cur_s0k = ppu.nat.next_s0k;
++        if (next_n) {
++            memcpy(ppu.nat.cur_attr, ppu.nat.next_attr, next_n);
++            memcpy(ppu.nat.cur_x, ppu.nat.next_x, next_n);
++            memcpy(ppu.nat.cur_lo, ppu.nat.next_lo, next_n);
++            memcpy(ppu.nat.cur_hi, ppu.nat.next_hi, next_n);
++            memset(ppu.nat.next_lo, 0, next_n);
++            memset(ppu.nat.next_hi, 0, next_n);
++        }
++        if (ppu.nat.next_s0) {
++            memcpy(ppu.nat.cur_s0m, ppu.nat.next_s0m, 3);
++            memset(ppu.nat.next_s0m, 0, 3);
++        }
+         ppu.nat.next_n = ppu.nat.next_s0 = 0;
+-        memset(ppu.nat.next_lo, 0, 8); memset(ppu.nat.next_hi, 0, 8); memset(ppu.nat.next_s0m, 0, 3);
+         HwPpuRaster *R = &hw_ppu_raster;
+         R->cur ^= 1;
+         memset(R->tile[R->cur ^ 1], 0, sizeof(R->tile[0]));
+@@ -679,18 +1325,41 @@ static void pn_advance(uint64_t target)
+     while (ppu.nat.synced < target) {
+         uint64_t rel = ppu.nat.synced - ppu.nat.frame_base;
+         if (rel >= pn_frame_len(pn_extra())) { pn_new_frame(); continue; }
+-        unsigned r = (unsigned)(rel / PN_LINE), d0 = (unsigned)(rel % PN_LINE);
++        unsigned rel32 = (unsigned)rel;
++        unsigned r = rel32 / PN_LINE, d0 = rel32 - r * PN_LINE;
+         uint64_t room = target - ppu.nat.synced;
++#ifdef __vita__
++        if (d0 == 0 && room >= PN_LINE && pn_fetching()) {
++            unsigned extra = pn_extra(), pre = (unsigned)hw_prerender_line();
++            unsigned room32 = room > 0x100000u ? 0x100000u : (unsigned)room;
++            if (r >= 242u && r < 241u + extra) {
++                unsigned avail = room32 / PN_LINE;
++                unsigned end_r = r + avail;
++                if (end_r > 241u + extra) end_r = 241u + extra;
++                hw_extra_timing.active = true;
++                hw_extra_timing.line = (uint16_t)(end_r - 1u - 240u);
++                ppu.nat.synced += (uint64_t)(end_r - r) * PN_LINE;
++                continue;
++            }
++            if (r >= 242u + extra && r + 1u < pre + extra && hw_observe_line < 0) {
++                unsigned avail = room32 / PN_LINE;
++                unsigned end_r = r + avail;
++                if (end_r > pre + extra - 1u) end_r = pre + extra - 1u;
++                ppu.nat.synced += (uint64_t)(end_r - r) * PN_LINE;
++                continue;
++            }
++        }
++#endif
+         unsigned d1 = room < PN_LINE - d0 ? d0 + (unsigned)room : PN_LINE;
+         pn_span(r, d0, d1, ppu.nat.frame_base + (uint64_t)r * PN_LINE);
+         ppu.nat.synced += d1 - d0;
+         if (d1 == PN_LINE) pn_line_end(r);
+     }
+     if (hw_ppu_raster.on) hw_ppu_raster.synced = ppu.nat.synced;
+-    uint64_t rel = ppu.nat.synced - ppu.nat.frame_base;
+-    unsigned r = (unsigned)(rel / PN_LINE);
++    unsigned rel32 = (unsigned)(ppu.nat.synced - ppu.nat.frame_base);
++    unsigned r = rel32 / PN_LINE;
+     ppu.scanline = (uint16_t)(r >= pn_lines() + pn_extra() ? 0 : pn_phys(r, pn_extra()));
+-    ppu.dot = (uint16_t)(rel % PN_LINE);
++    ppu.dot = (uint16_t)(rel32 - r * PN_LINE);
+     if (ppu.nat.s0_at <= ppu.nat.synced) ppu.s0hit = ppu.s0hit_late = 1;
+     if (ppu.nat.ovf_at <= ppu.nat.synced) ppu.overflow = ppu.overflow_late = 1;
+     if (hw_zapper.port) hw_zapper.dots = pn.zbase + ppu.nat.synced;
+@@ -741,6 +1410,10 @@ static void pn_land(unsigned k)
+ 
+ static void pn_sync(uint64_t target)
+ {
++    if (ppu.nat.synced >= target) return;
++#ifdef __vita__
++    SceUInt64 vita_t0 = g_vita_perf_hud_on ? sceKernelGetProcessTimeWide() : 0;
++#endif
+     HR_COUNT(++pn_hr_syncs);
+     for (;;) {
+         unsigned k = PN_LANDS;
+@@ -752,6 +1425,9 @@ static void pn_sync(uint64_t target)
+         pn_land(k);
+     }
+     pn_advance(target);
++#ifdef __vita__
++    if (vita_t0) g_vita_ppu_us += (uint64_t)(sceKernelGetProcessTimeWide() - vita_t0);
++#endif
+ }
+ 
+ /* ---- deadlines ---- */
+@@ -775,7 +1451,8 @@ static void pn_predict_irq(void)
+     for (;;) {
+         uint64_t len = pn_frame_len(extra);
+         uint64_t rel = from > base ? from - base : 0;
+-        for (unsigned r = (unsigned)(rel / PN_LINE); r < pn_lines() + extra; ++r) {
++        unsigned start_r = rel <= UINT32_MAX ? (unsigned)rel / PN_LINE : (unsigned)(rel / PN_LINE);
++        for (unsigned r = start_r; r < pn_lines() + extra; ++r) {
+             uint64_t ls = base + (uint64_t)r * PN_LINE;
+             if (ls >= limit) return;
+             unsigned phys = pn_phys(r, extra);
+@@ -893,6 +1570,9 @@ void ppu_native_service(uint64_t master)
+  * where neither carries pipeline state the other needs. */
+ static void pn_to_reference(void)
+ {
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++#endif
+     for (unsigned k = 0; k < PN_LANDS; ++k)
+         if (ppu.nat.land_at[k] != PN_NEVER) pn_land(k);
+     uint64_t rel = ppu.nat.synced - 1 - ppu.nat.frame_base;
+@@ -1012,8 +1692,10 @@ unsigned ppu_native_interval_limit(void)
+     unsigned tpc = pn_tpc();
+     uint64_t deadline = ppu_native_deadline, base = hw.cycles * tpc;
+     if (deadline < base + 2 + tpc) return 0;
+-    uint64_t n = (deadline - base - 2) / tpc;
+-    return n > UINT16_MAX ? UINT16_MAX : (unsigned)n;
++    uint64_t diff = deadline - base - 2;
++    if (diff >= (uint64_t)UINT16_MAX * tpc) return UINT16_MAX;
++    unsigned diff32 = (unsigned)diff;
++    return hw_pal() ? (diff32 >> 4) : (diff32 / 12u);
+ }
+ 
+ void ppu_native_interval_run(unsigned cycles, unsigned align)
+@@ -1250,6 +1932,11 @@ static void pn_classify(void)
+ 
+ void ppu_power_on(void)
+ {
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++    s_vita_ciram_dirty = true;
++    s_vita_line_raw_valid = false;
++#endif
+     reference_ppu_power_on();
+     memset(&ppu.nat, 0, sizeof(ppu.nat));
+     memset(&hw_ppu_raster, 0, sizeof(hw_ppu_raster));
+@@ -1275,6 +1962,11 @@ void ppu_power_on(void)
+ 
+ void ppu_state_reloaded(void)
+ {
++#ifdef __vita__
++    cyc_vita_ppu_flush();
++    s_vita_ciram_dirty = true;
++    s_vita_line_raw_valid = false;
++#endif
+     reference_ppu_state_reloaded();
+     ppu_native_on = ppu.nat.active != 0;
+     pn_classify();
+diff --git a/runner/cyc/project.cmake b/runner/cyc/project.cmake
+index 5ae1a2a..5514e52 100644
+--- a/runner/cyc/project.cmake
++++ b/runner/cyc/project.cmake
+@@ -408,7 +408,7 @@ function(nesrecomp_add_cycle_game target)
+                 endif()
+             endforeach()
+             nesrecomp_cyc_enable_recomp_ui(${target} ${boxart} ROM_SHA256 "${_nesrecomp_launcher_sha256}")
+-            if(EXISTS "${NESRECOMP_CYC_RECOMP_UI_ROOT}/src/common/launcher_icons.h")
++            if(NOT VITA AND EXISTS "${NESRECOMP_CYC_RECOMP_UI_ROOT}/src/common/launcher_icons.h")
+                 target_compile_definitions(${target} PRIVATE CYC_LAUNCHER_SHORTCUTS=1)
+             endif()
+         endif()
+diff --git a/runner/recomp_net.cmake b/runner/recomp_net.cmake
+index 44f1006..ec3b2cc 100644
+--- a/runner/recomp_net.cmake
++++ b/runner/recomp_net.cmake
+@@ -84,7 +84,9 @@ function(_nesrecomp_add_rbengine)
+             "retcomm-rbengine is missing at ${NESRECOMP_RBENGINE_ROOT}. Run: "
+             "git submodule update --init --recursive lib/retcomm-rbengine")
+     endif()
+-    _nesrecomp_add_recomp_net()
++    if(NOT VITA OR NESRECOMP_VITA_NETPLAY)
++        _nesrecomp_add_recomp_net()
++    endif()
+     enable_language(CXX)
+     set(RECOMP_NET_ROOT "${NESRECOMP_RECOMP_NET_ROOT}" CACHE PATH "" FORCE)
+     set(RBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)

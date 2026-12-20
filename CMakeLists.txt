@@ -54,8 +54,72 @@ nesrecomp_add_cycle_game(MegaMan3Recomp
 include("${NESRECOMP_ROOT}/content/megaman/megaman.cmake")
 nesrecomp_megaman_content(MegaMan3Recomp PROTOMAN_ATLAS MM4_BACKPORTS)
 target_include_directories(MegaMan3Recomp PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${NESRECOMP_ROOT}/runner/src")
-# Online co-op: this title opts in to the engine's netplay.
-nesrecomp_enable_recomp_net(MegaMan3Recomp)
+# Online co-op: this title opts in to the engine's netplay (disabled by default on PS Vita).
+option(NESRECOMP_VITA_NETPLAY "Enable experimental online netplay on PS Vita" OFF)
+option(NESRECOMP_VITA_BUNDLE_ROM "Bundle NESRECOMP_ROM as app0:/rom.nes in the Vita VPK (personal builds only)" OFF)
+if(NOT VITA OR NESRECOMP_VITA_NETPLAY)
+    nesrecomp_enable_recomp_net(MegaMan3Recomp)
+endif()
 add_custom_command(TARGET MegaMan3Recomp POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded" "$<TARGET_FILE_DIR:MegaMan3Recomp>/mods")
+
+if(VITA)
+    target_compile_definitions(MegaMan3Recomp PRIVATE CYC_VITA_DATA_DIR="ux0:/data/MegaMan3Recomp")
+    target_link_options(MegaMan3Recomp PRIVATE -Wl,--gc-sections)
+    include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+
+    set(_vita_livearea_dir "${CMAKE_CURRENT_BINARY_DIR}/vita_livearea")
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_vita_livearea.py"
+                --boxart "${CMAKE_CURRENT_SOURCE_DIR}/boxart.tga"
+                --out "${_vita_livearea_dir}"
+        RESULT_VARIABLE _vita_art_rc)
+    if(NOT _vita_art_rc EQUAL 0)
+        message(FATAL_ERROR "Failed to generate PS Vita LiveArea assets")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/boxart.tga"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_vita_livearea.py")
+
+    set(_vita_vpk_files
+        FILE "${_vita_livearea_dir}/sce_sys/icon0.png" sce_sys/icon0.png
+        FILE "${_vita_livearea_dir}/sce_sys/livearea/contents/bg.png" sce_sys/livearea/contents/bg.png
+        FILE "${_vita_livearea_dir}/sce_sys/livearea/contents/startup.png" sce_sys/livearea/contents/startup.png
+        FILE "${CMAKE_CURRENT_SOURCE_DIR}/vita/sce_sys/livearea/contents/template.xml" sce_sys/livearea/contents/template.xml
+    )
+
+    # Bundle Lato + NotoSansSymbols2 (PlayStation button glyphs) into app0:/assets/fonts/.
+    set(_vita_fonts_dir "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/assets/common/fonts")
+    foreach(_font LatoLatin-Regular.ttf LatoLatin-Bold.ttf NotoSansSymbols2-Regular.ttf)
+        if(EXISTS "${_vita_fonts_dir}/${_font}")
+            list(APPEND _vita_vpk_files FILE "${_vita_fonts_dir}/${_font}" "assets/fonts/${_font}")
+        endif()
+    endforeach()
+
+    # Bundle all preloaded Mega Man 3 mod packages into app0:/mods/.
+    file(GLOB_RECURSE _vita_preloaded_mods RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded"
+        "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/*")
+    foreach(_rel IN LISTS _vita_preloaded_mods)
+        list(APPEND _vita_vpk_files FILE "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/${_rel}" "mods/${_rel}")
+    endforeach()
+
+    # Bundle engine-generated Widescreen and Replay manifests into app0:/mods/.
+    list(APPEND _vita_vpk_files
+        FILE "${CMAKE_CURRENT_BINARY_DIR}/mods/packages/nesrecomp.widescreen/1.0.0/manifest.toml"
+             "mods/packages/nesrecomp.widescreen/1.0.0/manifest.toml"
+        FILE "${CMAKE_CURRENT_BINARY_DIR}/mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
+             "mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
+    )
+
+    if(NESRECOMP_VITA_BUNDLE_ROM)
+        list(APPEND _vita_vpk_files FILE "${NESRECOMP_ROM}" "rom.nes")
+    endif()
+
+    vita_create_self(eboot.bin MegaMan3Recomp STRIPPED)
+    vita_create_vpk(MegaMan3Recomp.vpk "MM3R00001" eboot.bin
+        VERSION "01.00"
+        NAME "Mega Man 3 Recomp"
+        ${_vita_vpk_files}
+    )
+endif()
