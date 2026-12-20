@@ -121,9 +121,9 @@ if(VITA)
     endif()
 
     vita_create_self(eboot.bin MegaMan3Recomp STRIPPED)
-    vita_create_vpk(MegaMan3Recomp.vpk "MM3R00001" eboot.bin
+    vita_create_vpk(MM3RecompVita.vpk "MM3R00001" eboot.bin
         VERSION "01.00"
-        NAME "Mega Man 3 Recomp"
+        NAME "MM3 Recomp"
         ${_vita_vpk_files}
     )
 endif()

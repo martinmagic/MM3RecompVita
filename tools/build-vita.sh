@@ -5,7 +5,7 @@
 #   ./tools/build-vita.sh /path/to/MegaMan3_USA.nes [--bundle-rom] [--build-dir DIR]
 #
 # Output:
-#   <build-dir>/MegaMan3Recomp.vpk
+#   <build-dir>/MM3RecompVita.vpk
 #
 # Runtime ROM installation on PS Vita (unless --bundle-rom is passed):
 #   Copy your North American Mega Man 3 .nes ROM (CRC32 603AAA57, Mapper 4) to:
@@ -105,15 +105,15 @@ cmake -S "$REPO" -B "$BUILD_DIR" \
     -DNESRECOMP_HOST_COMPILER="$HOST_RECOMPILER" \
     -DNESRECOMP_VITA_BUNDLE_ROM="$BUNDLE_ROM"
 
-echo "==> [3/3] Building eboot.bin and MegaMan3Recomp.vpk..."
+echo "==> [3/3] Building eboot.bin and MM3RecompVita.vpk..."
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 
 echo ""
 echo "Build complete!"
-echo "  VPK: $BUILD_DIR/MegaMan3Recomp.vpk"
+echo "  VPK: $BUILD_DIR/MM3RecompVita.vpk"
 if [[ "$BUNDLE_ROM" == "OFF" ]]; then
     echo ""
     echo "To run on PS Vita:"
-    echo "  1. Install $BUILD_DIR/MegaMan3Recomp.vpk via VitaShell"
+    echo "  1. Install $BUILD_DIR/MM3RecompVita.vpk via VitaShell"
     echo "  2. Copy your Mega Man 3 (USA) .nes ROM into ux0:/data/MegaMan3Recomp/"
 fi
