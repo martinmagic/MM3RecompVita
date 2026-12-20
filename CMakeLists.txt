@@ -36,6 +36,10 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${NESRECOMP_ROOT}/tools/verify_usa_rom.py" "${NESRECOMP_ROM}")
 include("${NESRECOMP_ROOT}/runner/cyc/project.cmake")
+set(_mm3_boxart_arg "")
+if(NOT VITA)
+    set(_mm3_boxart_arg BOXART "${CMAKE_CURRENT_SOURCE_DIR}/boxart.tga")
+endif()
 nesrecomp_add_cycle_game(MegaMan3Recomp
     ROM "${NESRECOMP_ROM}"
     GAME_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/game.toml"
@@ -48,7 +52,7 @@ nesrecomp_add_cycle_game(MegaMan3Recomp
         "${CMAKE_CURRENT_SOURCE_DIR}/mm3_charge.c" "${CMAKE_CURRENT_SOURCE_DIR}/mm3_coop.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mm3_coop_menu.c" "${CMAKE_CURRENT_SOURCE_DIR}/mm3_world.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mm3_net.c"
-    BOXART "${CMAKE_CURRENT_SOURCE_DIR}/boxart.tga"
+    ${_mm3_boxart_arg}
     WIDESCREEN)
 # Shared Mega Man content: the Proto Man atlas and the Mega Man 4 backports.
 include("${NESRECOMP_ROOT}/content/megaman/megaman.cmake")
@@ -70,16 +74,17 @@ if(VITA)
     include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
     set(_vita_livearea_dir "${CMAKE_CURRENT_BINARY_DIR}/vita_livearea")
+    set(_vita_fonts_dir "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/assets/common/fonts")
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_vita_livearea.py"
-                --boxart "${CMAKE_CURRENT_SOURCE_DIR}/boxart.tga"
+                --font-bold "${_vita_fonts_dir}/LatoLatin-Bold.ttf"
+                --font-regular "${_vita_fonts_dir}/LatoLatin-Regular.ttf"
                 --out "${_vita_livearea_dir}"
         RESULT_VARIABLE _vita_art_rc)
     if(NOT _vita_art_rc EQUAL 0)
         message(FATAL_ERROR "Failed to generate PS Vita LiveArea assets")
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/boxart.tga"
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_vita_livearea.py")
 
     set(_vita_vpk_files
@@ -90,7 +95,6 @@ if(VITA)
     )
 
     # Bundle Lato + NotoSansSymbols2 (PlayStation button glyphs) into app0:/assets/fonts/.
-    set(_vita_fonts_dir "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/assets/common/fonts")
     foreach(_font LatoLatin-Regular.ttf LatoLatin-Bold.ttf NotoSansSymbols2-Regular.ttf)
         if(EXISTS "${_vita_fonts_dir}/${_font}")
             list(APPEND _vita_vpk_files FILE "${_vita_fonts_dir}/${_font}" "assets/fonts/${_font}")
