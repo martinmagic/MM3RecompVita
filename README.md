@@ -9,8 +9,45 @@
 > accelerate this game's polish. More on the why at:
 > [Recomp + AI: 5 Months Later »](https://1379.tech/recomp-ai-5-months-later/)_
 
-Static recompilation of Mega Man 3 (NES) for native PC.
+Static recompilation of Mega Man 3 (NES) for native PC and **PlayStation Vita**.
 Built with the [NESRecomp](https://github.com/mstan/nesrecomp) framework.
+
+## PlayStation Vita Port (v1.00)
+
+A full native PlayStation Vita port (Title ID `MM3R00001`) running at **60 FPS** with 3-core parallelization (Core 0: 6502 CPU, Cores 1 & 2: async PPU tile fetching/rasterization, widescreen compositing, NEON RGB565 texture upload, and audio mixing/resampling).
+
+### Installation on PS Vita
+1. Download `MegaMan3Recomp.vpk` from the **Releases** page and install it via **VitaShell**.
+2. Copy your legally obtained North American **Mega Man 3 (USA)** `.nes` ROM (CRC32 `603AAA57`, Mapper 4) to:
+   - `ux0:/data/MegaMan3Recomp/` (or `ux0:/data/MegaMan3Recomp/roms/`)
+3. Launch **Mega Man 3 Recomp** from the LiveArea. No ROM is bundled in the VPK.
+
+### Default Vita Controls
+| Input | Action |
+|---|---|
+| **D-Pad / Left Stick** | Move |
+| **✕ (Cross)** | Jump (A) |
+| **□ (Square)** | Shoot (B) |
+| **L / R** | Quick weapon switch |
+| **START / SELECT** | Pause / Inventory & Select |
+| **SELECT + START** or **Top-Right Front Touch** | Open in-game menu (Graphics, Widescreen, Mods, Controls, Save States) |
+| **Right Stick / Rear Touch** | Configurable in the in-game Controls menu |
+
+### Features on Vita
+- **16:9 Widescreen** (adaptive Fit), **Remove sprite flicker**, and **Reduce slowdown** enabled by default
+- **Proto Man**, **MM4 Charged Mega Buster** (with optional donor ROM), and **Save States** (`ux0:/data/MegaMan3Recomp/saves/`)
+- Full Dear ImGui in-game menu with PlayStation button glyphs and live remapping (online netplay disabled by default on Vita)
+
+### Building the Vita VPK from Source
+Requires [VitaSDK](https://vitasdk.org/) installed (default `/usr/local/vitasdk`) and Python 3 + Pillow (`tools/gen_vita_livearea.py`):
+
+```sh
+git clone --recursive https://github.com/martinmagic/Megaman3nesrecompvita.git
+cd Megaman3nesrecompvita
+./tools/build-vita.sh "/path/to/Mega Man 3 (USA).nes"
+```
+
+`tools/build-vita.sh` automatically applies the Vita submodule patches in `vita/patches/` and outputs `build-vita/MegaMan3Recomp.vpk`.
 
 > **Status: v0.2.0 cycle build.** The cycle build has targeted character, co-op, weapon, native menu, adaptive Fit and rollback checks. All 18 stages have bounded location and real boss-clear smoke coverage through the native ending. These checks use disclosed position, equipment, HP and phase assistance; they do not establish complete normal-route playthroughs. The release also passed a Linux/GCC build, native/interpreter checks and current-build state continuation.
 
