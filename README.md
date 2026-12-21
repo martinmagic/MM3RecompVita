@@ -52,14 +52,11 @@ bash ./tools/build-vita.sh "/path/to/rom.nes"
 
 ## Features
 
+- **Native 60 FPS performance** with 3-core parallelization and NEON RGB565 texture upload
 - **16:9 Widescreen** (adaptive Fit), **Remove sprite flicker**, and **Reduce slowdown** enabled by default
-- **Save States** (`ux0:/data/MM3RecompVita/saves/`) and **Rewind**
-- **Quick weapon switching** (L / R) to cycle through acquired weapons and Rush helpers
-- **Full Dear ImGui in-game menu** with PlayStation button glyphs and live input remapping
-- **Optional Mods** (enabled in the in-game Mods menu):
-  - **Proto Man** — Select character swap, airborne front shield, double incoming damage, two uncharged shots (or visual reskin option)
-  - **Charged Mega Buster** — adds verified MM4 half/full charge shots and sound effects when you supply your own local Mega Man 4 (USA) ROM in the mod's resource setting
-  - **Co-op** — optional local co-op mode
+- **Quick weapon switching** (**L / R**) to cycle through acquired weapons and Rush helpers without pausing
+- **Save States** stored in `ux0:/data/MM3RecompVita/saves/`
+- **In-game menu** (**SELECT + START** or **Top-Right Front Touch**) with PlayStation button glyphs, Graphics/Widescreen options, Save States, and live input remapping (including Right Stick and Rear Touch)
 
 ## Architecture
 
@@ -68,7 +65,7 @@ This is a **static recompiler**, not an emulator. The original 6502 machine code
 - **Mapper**: MMC3 (Mapper 4) with PRG/CHR bank switching and scanline IRQ
 - **Framework**: [nesrecomp](https://github.com/mstan/nesrecomp) — shared cycle-accurate NES recompilation framework
 - `game.toml` / `cyc_seeds.txt` — recompiler configuration and cycle coverage seeds
-- `cycle_extras.c` and `mm3_*.c` — game-specific additions (widescreen, quick weapon switch, Proto Man, charge shot, co-op)
+- `cycle_extras.c` and `mm3_*.c` — game-specific additions (widescreen, quick weapon switch, enhancements)
 - `vita/patches/` — PS Vita platform integration, 3-core threading, and NEON RGB565 upload patches
 - `nesrecomp/` & `recomp-ui/` — pinned framework and UI submodules
 
