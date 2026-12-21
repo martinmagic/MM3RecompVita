@@ -1,6 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
 project(MM3RecompVita C CXX)
 
+if(NOT VITA)
+    message(FATAL_ERROR
+        "MM3RecompVita is a PlayStation Vita-only project.\n"
+        "Build the VPK using:\n"
+        "  ./tools/build-vita.sh \"/path/to/rom.nes\"\n"
+        "(or pass -DCMAKE_TOOLCHAIN_FILE=\$VITASDK/share/vita.toolchain.cmake).")
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(NESRECOMP_GAME_VERSION "0.2.0" CACHE STRING "Game release version")
@@ -103,69 +111,64 @@ target_include_directories(MM3RecompVita PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "
 # Online co-op: this title opts in to the engine's netplay (disabled by default on PS Vita).
 option(NESRECOMP_VITA_NETPLAY "Enable experimental online netplay on PS Vita" OFF)
 option(NESRECOMP_VITA_BUNDLE_ROM "Bundle NESRECOMP_ROM as app0:/rom.nes in the Vita VPK (personal builds only)" OFF)
-if(NOT VITA OR NESRECOMP_VITA_NETPLAY)
+if(NESRECOMP_VITA_NETPLAY)
     nesrecomp_enable_recomp_net(MM3RecompVita)
 endif()
-add_custom_command(TARGET MM3RecompVita POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded" "$<TARGET_FILE_DIR:MM3RecompVita>/mods")
 
-if(VITA)
-    target_compile_definitions(MM3RecompVita PRIVATE CYC_VITA_DATA_DIR="ux0:/data/MM3RecompVita")
-    target_link_options(MM3RecompVita PRIVATE -Wl,--gc-sections)
-    include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+target_compile_definitions(MM3RecompVita PRIVATE CYC_VITA_DATA_DIR="ux0:/data/MM3RecompVita")
+target_link_options(MM3RecompVita PRIVATE -Wl,--gc-sections)
+include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
-    set(_vita_livearea_dir "${CMAKE_CURRENT_BINARY_DIR}/vita_livearea")
-    set(_vita_fonts_dir "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/assets/common/fonts")
-    execute_process(
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_vita_livearea.py"
-                --font-bold "${_vita_fonts_dir}/LatoLatin-Bold.ttf"
-                --font-regular "${_vita_fonts_dir}/LatoLatin-Regular.ttf"
-                --out "${_vita_livearea_dir}"
-        RESULT_VARIABLE _vita_art_rc)
-    if(NOT _vita_art_rc EQUAL 0)
-        message(FATAL_ERROR "Failed to generate PS Vita LiveArea assets")
-    endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_vita_livearea.py")
-
-    set(_vita_vpk_files
-        FILE "${_vita_livearea_dir}/sce_sys/icon0.png" sce_sys/icon0.png
-        FILE "${_vita_livearea_dir}/sce_sys/livearea/contents/bg.png" sce_sys/livearea/contents/bg.png
-        FILE "${_vita_livearea_dir}/sce_sys/livearea/contents/startup.png" sce_sys/livearea/contents/startup.png
-        FILE "${CMAKE_CURRENT_SOURCE_DIR}/vita/sce_sys/livearea/contents/template.xml" sce_sys/livearea/contents/template.xml
-    )
-
-    # Bundle Lato + NotoSansSymbols2 (PlayStation button glyphs) into app0:/assets/fonts/.
-    foreach(_font LatoLatin-Regular.ttf LatoLatin-Bold.ttf NotoSansSymbols2-Regular.ttf)
-        if(EXISTS "${_vita_fonts_dir}/${_font}")
-            list(APPEND _vita_vpk_files FILE "${_vita_fonts_dir}/${_font}" "assets/fonts/${_font}")
-        endif()
-    endforeach()
-
-    # Bundle all preloaded mod packages into app0:/mods/.
-    file(GLOB_RECURSE _vita_preloaded_mods RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded"
-        "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/*")
-    foreach(_rel IN LISTS _vita_preloaded_mods)
-        list(APPEND _vita_vpk_files FILE "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/${_rel}" "mods/${_rel}")
-    endforeach()
-
-    # Bundle engine-generated Widescreen and Replay manifests into app0:/mods/.
-    list(APPEND _vita_vpk_files
-        FILE "${CMAKE_CURRENT_BINARY_DIR}/mods/packages/nesrecomp.widescreen/1.0.0/manifest.toml"
-             "mods/packages/nesrecomp.widescreen/1.0.0/manifest.toml"
-        FILE "${CMAKE_CURRENT_BINARY_DIR}/mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
-             "mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
-    )
-
-    if(NESRECOMP_VITA_BUNDLE_ROM)
-        list(APPEND _vita_vpk_files FILE "${NESRECOMP_ROM}" "rom.nes")
-    endif()
-
-    vita_create_self(eboot.bin MM3RecompVita STRIPPED)
-    vita_create_vpk(MM3RecompVita.vpk "MM3R00001" eboot.bin
-        VERSION "01.00"
-        NAME "MM3 Recomp"
-        ${_vita_vpk_files}
-    )
+set(_vita_livearea_dir "${CMAKE_CURRENT_BINARY_DIR}/vita_livearea")
+set(_vita_fonts_dir "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/assets/common/fonts")
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_vita_livearea.py"
+            --font-bold "${_vita_fonts_dir}/LatoLatin-Bold.ttf"
+            --font-regular "${_vita_fonts_dir}/LatoLatin-Regular.ttf"
+            --out "${_vita_livearea_dir}"
+    RESULT_VARIABLE _vita_art_rc)
+if(NOT _vita_art_rc EQUAL 0)
+    message(FATAL_ERROR "Failed to generate PS Vita LiveArea assets")
 endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_vita_livearea.py")
+
+set(_vita_vpk_files
+    FILE "${_vita_livearea_dir}/sce_sys/icon0.png" sce_sys/icon0.png
+    FILE "${_vita_livearea_dir}/sce_sys/livearea/contents/bg.png" sce_sys/livearea/contents/bg.png
+    FILE "${_vita_livearea_dir}/sce_sys/livearea/contents/startup.png" sce_sys/livearea/contents/startup.png
+    FILE "${CMAKE_CURRENT_SOURCE_DIR}/vita/sce_sys/livearea/contents/template.xml" sce_sys/livearea/contents/template.xml
+)
+
+# Bundle Lato + NotoSansSymbols2 (PlayStation button glyphs) into app0:/assets/fonts/.
+foreach(_font LatoLatin-Regular.ttf LatoLatin-Bold.ttf NotoSansSymbols2-Regular.ttf)
+    if(EXISTS "${_vita_fonts_dir}/${_font}")
+        list(APPEND _vita_vpk_files FILE "${_vita_fonts_dir}/${_font}" "assets/fonts/${_font}")
+    endif()
+endforeach()
+
+# Bundle all preloaded mod packages into app0:/mods/.
+file(GLOB_RECURSE _vita_preloaded_mods RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/*")
+foreach(_rel IN LISTS _vita_preloaded_mods)
+    list(APPEND _vita_vpk_files FILE "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/${_rel}" "mods/${_rel}")
+endforeach()
+
+# Bundle engine-generated Widescreen and Replay manifests into app0:/mods/.
+list(APPEND _vita_vpk_files
+    FILE "${CMAKE_CURRENT_BINARY_DIR}/mods/packages/nesrecomp.widescreen/1.0.0/manifest.toml"
+         "mods/packages/nesrecomp.widescreen/1.0.0/manifest.toml"
+    FILE "${CMAKE_CURRENT_BINARY_DIR}/mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
+         "mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
+)
+
+if(NESRECOMP_VITA_BUNDLE_ROM)
+    list(APPEND _vita_vpk_files FILE "${NESRECOMP_ROM}" "rom.nes")
+endif()
+
+vita_create_self(eboot.bin MM3RecompVita STRIPPED)
+vita_create_vpk(MM3RecompVita.vpk "MM3R00001" eboot.bin
+    VERSION "01.00"
+    NAME "MM3 Recomp"
+    ${_vita_vpk_files}
+)
