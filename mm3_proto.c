@@ -731,7 +731,7 @@ static void reset(void) { if (!mm3_net_locked()) { set_enabled(0); s_real = s_st
 static void activate(void)
 {
     if (mm3_net_locked()) return;
-    const char *package = "mega-man-3-usa.character.protoman";
+    const char *package = "mm3-usa.character.protoman";
     char value[16];
     s_real = !nes_mod_option_value(package, "protoman", "mode", value, sizeof value) || strcmp(value, "megaman");
     s_start = !nes_mod_option_value(package, "protoman", "start", value, sizeof value) || strcmp(value, "megaman");
@@ -784,7 +784,7 @@ NES_MOD_CONSTRUCTOR(register_mm3_proto)
     nes_mod_register_function_entry_plugin("mm3.proto.menu-begin", 0xA30C, menu_begin);
     nes_mod_register_function_entry_plugin("mm3.proto.menu-part", 0xA341, menu_part);
     nes_mod_register_reset_callback(reset);
-    nes_mod_register_activation_plugin("mega-man-3-usa.character.protoman", activate);
+    nes_mod_register_activation_plugin("mm3-usa.character.protoman", activate);
     nes_mod_register_savestate_hook("mm3.protoman", state_get, state_set);
     nes_mod_register_savestate_validator("mm3.protoman", state_valid);
     nes_mod_register_savestate_hook("mm3.proto-menu", menu_state_get, menu_state_set);

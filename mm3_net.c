@@ -56,7 +56,7 @@ static Mm3Settings offer(void)
 {
     Mm3Settings c=mm3_host_settings();
     if (cyc_session_mods_enabled()) {
-        const char *coop="mega-man-3-usa.coop",*proto="mega-man-3-usa.character.protoman",*charge="mega-man-3-usa.backport.mm4";
+        const char *coop="mm3-usa.coop",*proto="mm3-usa.character.protoman",*charge="mm3-usa.backport.mm4";
         if (!(s_cli&1)) {
             c.coop=selected(coop,"coop");c.independent=!option_is(coop,"coop","coop-view","shared","shared");
             c.roster=option_is(coop,"coop","player-one","protoman","megaman");c.wait_both=option_is(coop,"coop","wait-both","on","off");
@@ -65,7 +65,7 @@ static Mm3Settings offer(void)
             c.proto=selected(proto,"protoman") || c.coop;c.real=option_is(proto,"protoman","mode","protoman","protoman");
             c.start=option_is(proto,"protoman","start","protoman","protoman");
         }
-        if (!(s_cli&4)) c.weapons=selected("mega-man-3-usa.enhancement.weapons","weapons");
+        if (!(s_cli&4)) c.weapons=selected("mm3-usa.enhancement.weapons","weapons");
         c.wide=selected(CYC_WIDESCREEN_PACKAGE,CYC_WIDESCREEN_FEATURE);
         if (!(s_cli&8)) {
             c.charge=selected(charge,"charge");c.sound=nes_mod_get_option_int(charge,"charge","sound",1)!=0;c.flash=nes_mod_get_option_int(charge,"charge","flash",1)!=0;
@@ -93,7 +93,7 @@ static int settings_apply(const char *value)
         c.flash<0 || c.flash>1 || c.wide<0 || c.wide>1 || c.flicker<0 || c.flicker>1 ||
         (c.lines!=0 && c.lines!=128) || ((c.independent || !c.wide) && s_width!=256)) return 0;
     /* Co-op seats both players and picks this peer's binding row (nes_netplay_seat.h). */
-    if(!nes_netplay_seat_point_enter("mega-man-3-usa.coop","coop",2))return 0;
+    if(!nes_netplay_seat_point_enter("mm3-usa.coop","coop",2))return 0;
     preserve_offline();
     s_applying=1;int ok=mm3_host_apply_settings(c,nes_netplay_local_slot());s_applying=0;if (!ok) return 0;
     s_sealed=1;

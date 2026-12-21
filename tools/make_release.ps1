@@ -24,4 +24,4 @@ Each player has their own Rush Marine submarine and energy.
 Online peers need the same game build and ROM. The host's gameplay profile is
 sealed before play; an enabled charge source must be verified on both peers.
 '@
-& (Join-Path $EngineRoot 'tools/package_cycle_windows.ps1') -ProjectRoot $root -Target 'MegaMan3Recomp' -Title 'Mega Man 3' -BuildDir $BuildDir -Rom $Rom -EngineRoot $EngineRoot -RecompUi $RecompUi -SkipBuild:$SkipBuild -GameNotes $notes
+& (Join-Path $EngineRoot 'tools/package_cycle_windows.ps1') -ProjectRoot $root -Target 'MM3RecompVita' -Title 'MM3 Recomp' -BuildDir $BuildDir -Rom $Rom -EngineRoot $EngineRoot -RecompUi $RecompUi -SkipBuild:$SkipBuild -GameNotes $notes

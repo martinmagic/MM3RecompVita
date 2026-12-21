@@ -441,7 +441,7 @@ bool cyc_vita_missing_rom_screen(const char *game_title, const char *detail)
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) != 0)
         return false;
 
-    SDL_Window *win = SDL_CreateWindow(game_title ? game_title : "Mega Man 3 Recomp",
+    SDL_Window *win = SDL_CreateWindow(game_title ? game_title : "MM3 Recomp",
                                        0, 0, 960, 544, SDL_WINDOW_FULLSCREEN_DESKTOP);
     SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
     if (!ren) {
@@ -476,7 +476,7 @@ bool cyc_vita_missing_rom_screen(const char *game_title, const char *detail)
             }
         }
 
-        /* Dark blue Mega Man themed backdrop. */
+        /* Dark blue themed backdrop. */
         SDL_SetRenderDrawColor(ren, 12, 20, 38, 255);
         SDL_RenderClear(ren);
 
@@ -487,13 +487,13 @@ bool cyc_vita_missing_rom_screen(const char *game_title, const char *detail)
         SDL_RenderDrawRect(ren, &panel);
 
         SDL_SetRenderDrawColor(ren, 110, 210, 255, 255);
-        draw_pixel_text(ren, 84, 84, 4, game_title ? game_title : "MEGA MAN 3 RECOMP");
+        draw_pixel_text(ren, 84, 84, 4, game_title ? game_title : "MM3 RECOMP");
 
         SDL_SetRenderDrawColor(ren, 255, 200, 90, 255);
         draw_pixel_text(ren, 84, 146, 3, "ROM IMAGE NOT FOUND");
 
         SDL_SetRenderDrawColor(ren, 230, 236, 245, 255);
-        draw_pixel_text(ren, 84, 204, 2, "COPY YOUR MEGA MAN 3 (USA) .NES ROM TO:");
+        draw_pixel_text(ren, 84, 204, 2, "COPY YOUR .NES ROM TO:");
         SDL_SetRenderDrawColor(ren, 120, 255, 170, 255);
         draw_pixel_text(ren, 84, 238, 3, CYC_VITA_DATA_DIR "/");
 

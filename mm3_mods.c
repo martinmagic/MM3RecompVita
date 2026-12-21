@@ -216,7 +216,7 @@ NES_MOD_CONSTRUCTOR(register_mm3_mods)
     nes_mod_register_function_entry_plugin(HOOK, 0xCD34, player_dispatch);
     nes_mod_set_function_hook_enabled(HOOK, 0);
     nes_mod_register_reset_callback(reset_mods);
-    nes_mod_register_activation_plugin("mega-man-3-usa.weapons", activate_weapons);
+    nes_mod_register_activation_plugin("mm3-usa.weapons", activate_weapons);
     nes_mod_register_savestate_hook("mm3.weapons", state_get, state_set);
     nes_mod_register_savestate_validator("mm3.weapons", state_valid);
 }

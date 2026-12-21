@@ -1,5 +1,5 @@
 format_version = 1
-id = "mega-man-3-usa.enhancement.weapons"
+id = "mm3-usa.enhancement.weapons"
 version = "1.0.0"
 name = "Quick weapon switching"
 author = "NESRecomp"
@@ -9,7 +9,7 @@ resolver = "declarative"
 save_compatibility = "requires-same-mods"
 
 [[target]]
-game_id = "mega-man-3-usa"
+game_id = "mm3-usa"
 rom_crc32 = "603aaa57"
 
 [[feature]]
@@ -21,4 +21,4 @@ default_enabled = true
 
 [[plugin]]
 feature = "weapons"
-id = "mega-man-3-usa.weapons"
+id = "mm3-usa.weapons"

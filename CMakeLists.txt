@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(MegaMan3Recomp C CXX)
+project(MM3RecompVita C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -19,7 +19,7 @@ if(NOT EXISTS "${NESRECOMP_ROM}")
     message(FATAL_ERROR "Set NESRECOMP_ROM to the original ROM image for this title")
 endif()
 find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
-set(_proto_assets "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/packages/mega-man-3-usa.character.protoman/1.0.0/assets")
+set(_proto_assets "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/packages/mm3-usa.character.protoman/1.0.0/assets")
 if(EXISTS "${_proto_assets}/protoman.png" AND EXISTS "${_proto_assets}/jump-open.png")
     file(READ "${_proto_assets}/protoman.png" MM3_PROTO_PNG_BYTES HEX)
     string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1,\n" MM3_PROTO_PNG_BYTES "${MM3_PROTO_PNG_BYTES}")
@@ -33,7 +33,7 @@ else()
 endif()
 configure_file(mm3_proto_sheet.h.in "${CMAKE_CURRENT_BINARY_DIR}/mm3_proto_sheet.h" @ONLY)
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${NESRECOMP_ROOT}/tools/verify_usa_rom.py"
-    --rom "${NESRECOMP_ROM}" --crc 603AAA57 --mapper 4 --title "Mega Man III"
+    --rom "${NESRECOMP_ROM}" --crc 603AAA57 --mapper 4 --title "MM3"
     RESULT_VARIABLE _usa_rom_result)
 if(NOT _usa_rom_result EQUAL 0)
     message(FATAL_ERROR "The North American ROM profile is required for this build")
@@ -41,12 +41,12 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${NESRECOMP_ROOT}/tools/verify_usa_rom.py" "${NESRECOMP_ROM}")
 include("${NESRECOMP_ROOT}/runner/cyc/project.cmake")
-nesrecomp_add_cycle_game(MegaMan3Recomp
+nesrecomp_add_cycle_game(MM3RecompVita
     ROM "${NESRECOMP_ROM}"
     GAME_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/game.toml"
     RECOMPILER "${NESRECOMP_HOST_COMPILER}"
     SEED_FILE "${NESRECOMP_CYCLE_SEEDS}"
-    GAME_ID "mega-man-3-usa"
+    GAME_ID "mm3-usa"
     PLAYERS 2
     HOST_EXTRAS "${CMAKE_CURRENT_SOURCE_DIR}/cycle_extras.c" "${CMAKE_CURRENT_SOURCE_DIR}/mm3_widescreen.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mm3_mods.c" "${CMAKE_CURRENT_SOURCE_DIR}/mm3_proto.c"
@@ -54,23 +54,23 @@ nesrecomp_add_cycle_game(MegaMan3Recomp
         "${CMAKE_CURRENT_SOURCE_DIR}/mm3_coop_menu.c" "${CMAKE_CURRENT_SOURCE_DIR}/mm3_world.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mm3_net.c"
     WIDESCREEN)
-# Shared Mega Man content: the Proto Man atlas and the Mega Man 4 backports.
+# Shared content modules (optional character atlas and MM4 backports).
 include("${NESRECOMP_ROOT}/content/megaman/megaman.cmake")
-nesrecomp_megaman_content(MegaMan3Recomp PROTOMAN_ATLAS MM4_BACKPORTS)
-target_include_directories(MegaMan3Recomp PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${NESRECOMP_ROOT}/runner/src")
+nesrecomp_megaman_content(MM3RecompVita PROTOMAN_ATLAS MM4_BACKPORTS)
+target_include_directories(MM3RecompVita PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${NESRECOMP_ROOT}/runner/src")
 # Online co-op: this title opts in to the engine's netplay (disabled by default on PS Vita).
 option(NESRECOMP_VITA_NETPLAY "Enable experimental online netplay on PS Vita" OFF)
 option(NESRECOMP_VITA_BUNDLE_ROM "Bundle NESRECOMP_ROM as app0:/rom.nes in the Vita VPK (personal builds only)" OFF)
 if(NOT VITA OR NESRECOMP_VITA_NETPLAY)
-    nesrecomp_enable_recomp_net(MegaMan3Recomp)
+    nesrecomp_enable_recomp_net(MM3RecompVita)
 endif()
-add_custom_command(TARGET MegaMan3Recomp POST_BUILD
+add_custom_command(TARGET MM3RecompVita POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded" "$<TARGET_FILE_DIR:MegaMan3Recomp>/mods")
+        "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded" "$<TARGET_FILE_DIR:MM3RecompVita>/mods")
 
 if(VITA)
-    target_compile_definitions(MegaMan3Recomp PRIVATE CYC_VITA_DATA_DIR="ux0:/data/MegaMan3Recomp")
-    target_link_options(MegaMan3Recomp PRIVATE -Wl,--gc-sections)
+    target_compile_definitions(MM3RecompVita PRIVATE CYC_VITA_DATA_DIR="ux0:/data/MM3RecompVita")
+    target_link_options(MM3RecompVita PRIVATE -Wl,--gc-sections)
     include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
     set(_vita_livearea_dir "${CMAKE_CURRENT_BINARY_DIR}/vita_livearea")
@@ -101,7 +101,7 @@ if(VITA)
         endif()
     endforeach()
 
-    # Bundle all preloaded Mega Man 3 mod packages into app0:/mods/.
+    # Bundle all preloaded mod packages into app0:/mods/.
     file(GLOB_RECURSE _vita_preloaded_mods RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded"
         "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/*")
     foreach(_rel IN LISTS _vita_preloaded_mods)
@@ -120,7 +120,7 @@ if(VITA)
         list(APPEND _vita_vpk_files FILE "${NESRECOMP_ROM}" "rom.nes")
     endif()
 
-    vita_create_self(eboot.bin MegaMan3Recomp STRIPPED)
+    vita_create_self(eboot.bin MM3RecompVita STRIPPED)
     vita_create_vpk(MM3RecompVita.vpk "MM3R00001" eboot.bin
         VERSION "01.00"
         NAME "MM3 Recomp"

@@ -1340,7 +1340,7 @@ static void reset(void) { if (!mm3_net_locked()) { enabled(0); s_roster = s_view
 static void activate(void)
 {
     if (mm3_net_locked()) return;
-    const char *package="mega-man-3-usa.coop";char roster[16]="megaman",view[16]="shared",wait[16]="off";
+    const char *package="mm3-usa.coop";char roster[16]="megaman",view[16]="shared",wait[16]="off";
     nes_mod_option_value(package,"coop","player-one",roster,sizeof roster);
     nes_mod_option_value(package,"coop","coop-view",view,sizeof view);
     nes_mod_option_value(package,"coop","wait-both",wait,sizeof wait);
@@ -1389,7 +1389,7 @@ NES_MOD_CONSTRUCTOR(register_mm3_coop)
     nes_mod_register_function_entry_plugin("mm3.coop.game-over", 0xCBB1, scene_exit);
     nes_mod_register_function_entry_plugin("mm3.coop.stage-clear", 0xCBCE, scene_exit);
     nes_mod_register_reset_callback(reset);
-    nes_mod_register_activation_plugin("mega-man-3-usa.coop",activate);
+    nes_mod_register_activation_plugin("mm3-usa.coop",activate);
     nes_mod_register_savestate_hook("mm3.coop", get, set);
     nes_mod_register_savestate_validator("mm3.coop", valid);
     nes_mod_register_savestate_hook("mm3.coop-lifecycle",life_get,life_set);

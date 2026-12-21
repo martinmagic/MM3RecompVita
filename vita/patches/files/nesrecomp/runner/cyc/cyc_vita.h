@@ -19,14 +19,14 @@ extern "C" {
 #ifdef __vita__
 
 #ifndef CYC_VITA_DATA_DIR
-#define CYC_VITA_DATA_DIR "ux0:/data/MegaMan3Recomp"
+#define CYC_VITA_DATA_DIR "ux0:/data/MM3RecompVita"
 #endif
 
 /* Initialize Vita clocks, input/touch sampling, writable data directories,
  * and sync any bundled app0:/mods/packages into the writable mods folder. */
 void cyc_vita_init(void);
 
-/* Writable data root (e.g. "ux0:/data/MegaMan3Recomp", no trailing slash). */
+/* Writable data root (e.g. "ux0:/data/MM3RecompVita", no trailing slash). */
 const char *cyc_vita_data_dir(void);
 
 /* Build "<vita_data_dir>/<rel>" into `out` and return `out`. */

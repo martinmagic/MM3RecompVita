@@ -1,9 +1,9 @@
-# Mega Man 3 (NES) � NESRecomp configuration
+# MM3RecompVita - NESRecomp configuration
 # Auto-generated from game.cfg
 
 [game]
-name = "Mega Man 3"
-output_prefix = "mega-man-3"
+name = "MM3 Recomp"
+output_prefix = "mm3"
 push_all_jsr = true
 symbol_file = "symbols.sym"
 

@@ -57,11 +57,11 @@ int mm3_charge_flash(void) { return s_flash_enabled; }
 static const char *donor_path(void)
 {
     if (s_donor_path[0]) return s_donor_path;
-    const char *path=nes_mod_external_rom_path("mega-man-3-usa.backport.mm4","charge","mm4-usa");
+    const char *path=nes_mod_external_rom_path("mm3-usa.backport.mm4","charge","mm4-usa");
 #ifdef NESRECOMP_NET
     /* Netplay clears the active offline mod plan. Revalidate the selected
      * local resource through its dedicated pre-boot source API instead. */
-    if (!path || !*path) path=nes_mod_netplay_external_rom_path("mega-man-3-usa.backport.mm4","charge","mm4-usa");
+    if (!path || !*path) path=nes_mod_netplay_external_rom_path("mm3-usa.backport.mm4","charge","mm4-usa");
 #endif
     return path;
 }
@@ -325,8 +325,8 @@ static void reset(void) { if (!mm3_net_locked()) { set_enabled(0, NULL); s_donor
 static void activate(void)
 {
     if (mm3_net_locked()) return;
-    s_sound = nes_mod_get_option_int("mega-man-3-usa.backport.mm4", "charge", "sound", 1);
-    s_flash_enabled = nes_mod_get_option_int("mega-man-3-usa.backport.mm4", "charge", "flash", 1);
+    s_sound = nes_mod_get_option_int("mm3-usa.backport.mm4", "charge", "sound", 1);
+    s_flash_enabled = nes_mod_get_option_int("mm3-usa.backport.mm4", "charge", "flash", 1);
     set_enabled(1, donor_path());
 }
 static int state_get(uint8_t *out, int capacity)
@@ -379,7 +379,7 @@ NES_MOD_CONSTRUCTOR(register_mm3_charge)
     nes_mod_register_function_entry_plugin("mm3.charge.damage", 0x81C9, scale_damage);
     nes_mod_register_function_entry_plugin("mm3.charge.pierce", 0x8239, preserve_killing_shot);
     nes_mod_register_reset_callback(reset);
-    nes_mod_register_activation_plugin("mega-man-3-usa.backport.charge", activate);
+    nes_mod_register_activation_plugin("mm3-usa.backport.charge", activate);
     nes_mod_register_savestate_hook("mm3.charge", state_get, state_set);
     nes_mod_register_savestate_validator("mm3.charge", state_valid);
     nes_mod_register_savestate_hook("mm3.charge-audio", cyc_mm4_audio_state_get, cyc_mm4_audio_state_set);

@@ -3,8 +3,8 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 NES_ENGINE="${NESRECOMP_ROOT:-$REPO/nesrecomp}"
-APP_NAME="Megaman3"
-CMAKE_TARGET="MegaMan3Recomp"
+APP_NAME="MM3RecompVita"
+CMAKE_TARGET="MM3RecompVita"
 ROM_EXTS="nes"                             # AppRun auto-finds *.nes next to the AppImage
 EXTRA_ARGS=""
 REGEN_CMD=""                               # code generation runs at CMake configure, into the build tree

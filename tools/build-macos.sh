@@ -3,8 +3,8 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 NES_ENGINE="${NESRECOMP_ROOT:-$REPO/nesrecomp}"
-APP_NAME="Megaman3"
-CMAKE_TARGET="MegaMan3Recomp"
+APP_NAME="MM3RecompVita"
+CMAKE_TARGET="MM3RecompVita"
 ROM_EXTS="nes"
 EXTRA_ARGS=""
 REGEN_CMD=""
@@ -12,5 +12,5 @@ PREBUILD_CMD=""
 POSTBUILD_CMD=""
 PROD_CMAKE_FLAGS=()
 DEBUG_CMAKE_FLAGS=( -DNESRECOMP_DEV_UI=ON )
-BUNDLE_ID="com.mstan.megaman3recomp"
+BUNDLE_ID="com.mm3recomp.vita"
 source "$NES_ENGINE/tools/build_cycle_macos.sh" "$@"

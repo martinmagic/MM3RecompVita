@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Build MegaMan3Recomp for PlayStation Vita (.vpk) using VitaSDK.
+# Build MM3RecompVita for PlayStation Vita (.vpk) using VitaSDK.
 #
 # Usage:
-#   ./tools/build-vita.sh /path/to/MegaMan3_USA.nes [--bundle-rom] [--build-dir DIR]
+#   ./tools/build-vita.sh /path/to/rom.nes [--bundle-rom] [--build-dir DIR]
 #
 # Output:
 #   <build-dir>/MM3RecompVita.vpk
 #
 # Runtime ROM installation on PS Vita (unless --bundle-rom is passed):
-#   Copy your North American Mega Man 3 .nes ROM (CRC32 603AAA57, Mapper 4) to:
-#     ux0:/data/MegaMan3Recomp/
+#   Copy your .nes ROM (CRC32 603AAA57, Mapper 4) to:
+#     ux0:/data/MM3RecompVita/
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,7 +22,7 @@ BUILD_TYPE="Release"
 BUILD_PROFILE="release"
 
 usage() {
-    echo "Usage: $0 <path-to-mm3-usa.nes> [--bundle-rom] [--quick] [--debug] [--build-dir DIR]" >&2
+    echo "Usage: $0 <path-to-rom.nes> [--bundle-rom] [--quick] [--debug] [--build-dir DIR]" >&2
     exit 1
 }
 
@@ -42,7 +42,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$ROM_PATH" ]]; then
-    echo "Error: path to North American Mega Man 3 .nes ROM is required." >&2
+    echo "Error: path to a compatible .nes ROM is required." >&2
     usage
 fi
 if [[ ! -f "$ROM_PATH" ]]; then
@@ -94,7 +94,7 @@ if [[ ! -x "$HOST_RECOMPILER" ]]; then
     exit 1
 fi
 
-echo "==> [2/3] Configuring MegaMan3Recomp for PS Vita ($BUILD_TYPE, profile=$BUILD_PROFILE)..."
+echo "==> [2/3] Configuring MM3RecompVita for PS Vita ($BUILD_TYPE, profile=$BUILD_PROFILE)..."
 cmake -S "$REPO" -B "$BUILD_DIR" \
     -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
@@ -115,5 +115,5 @@ if [[ "$BUNDLE_ROM" == "OFF" ]]; then
     echo ""
     echo "To run on PS Vita:"
     echo "  1. Install $BUILD_DIR/MM3RecompVita.vpk via VitaShell"
-    echo "  2. Copy your Mega Man 3 (USA) .nes ROM into ux0:/data/MegaMan3Recomp/"
+    echo "  2. Copy your .nes ROM into ux0:/data/MM3RecompVita/"
 fi

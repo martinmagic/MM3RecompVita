@@ -1,3 +1,27 @@
+diff --git a/external/shared-cores/recomp-audio-core b/external/shared-cores/recomp-audio-core
+--- a/external/shared-cores/recomp-audio-core
++++ b/external/shared-cores/recomp-audio-core
+@@ -1 +1 @@
+-Subproject commit 71ad70dcb2f142cc9f387c445d5fcfe67cc6826f
++Subproject commit 71ad70dcb2f142cc9f387c445d5fcfe67cc6826f-dirty
+diff --git a/external/shared-cores/recomp-diagnostics-core b/external/shared-cores/recomp-diagnostics-core
+--- a/external/shared-cores/recomp-diagnostics-core
++++ b/external/shared-cores/recomp-diagnostics-core
+@@ -1 +1 @@
+-Subproject commit d725451ed713ed3005b2c7b7682855a0f0820748
++Subproject commit d725451ed713ed3005b2c7b7682855a0f0820748-dirty
+diff --git a/external/shared-cores/recomp-persistence-core b/external/shared-cores/recomp-persistence-core
+--- a/external/shared-cores/recomp-persistence-core
++++ b/external/shared-cores/recomp-persistence-core
+@@ -1 +1 @@
+-Subproject commit 860aee5313b36cba444de04007c09200ed79274a
++Subproject commit 860aee5313b36cba444de04007c09200ed79274a-dirty
+diff --git a/external/shared-cores/recomp-presentation-core b/external/shared-cores/recomp-presentation-core
+--- a/external/shared-cores/recomp-presentation-core
++++ b/external/shared-cores/recomp-presentation-core
+@@ -1 +1 @@
+-Subproject commit 3a2126baead8d294d42894127c295e5ba15e7895
++Subproject commit 3a2126baead8d294d42894127c295e5ba15e7895-dirty
 diff --git a/runner/cyc/cpu6502.c b/runner/cyc/cpu6502.c
 index 5e6c6a5..342ed0b 100644
 --- a/runner/cyc/cpu6502.c
@@ -406,7 +430,7 @@ index ca3f4c5..3e2c0bf 100644
          cyc_hook_passed = -1;
          return false;
 diff --git a/runner/cyc/cyc_host.c b/runner/cyc/cyc_host.c
-index 3b98b70..c1b66f7 100644
+index 3b98b70..9dae640 100644
 --- a/runner/cyc/cyc_host.c
 +++ b/runner/cyc/cyc_host.c
 @@ -192,6 +192,10 @@
@@ -431,7 +455,7 @@ index 3b98b70..c1b66f7 100644
 +                rom_path = s_vita_rom;
 +                break;
 +            }
-+            const char *title_name = cyc_native_display_name ? cyc_native_display_name : "MEGA MAN 3 RECOMP";
++            const char *title_name = cyc_native_display_name ? cyc_native_display_name : "MM3 RECOMP";
 +            if (!cyc_vita_missing_rom_screen(title_name, NULL)) return 0;
 +        }
 +#endif

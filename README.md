@@ -9,7 +9,7 @@
 > accelerate this game's polish. More on the why at:
 > [Recomp + AI: 5 Months Later »](https://1379.tech/recomp-ai-5-months-later/)_
 
-Static recompilation of Mega Man 3 (NES) for native PC and **PlayStation Vita**.
+Static recompilation for native PC and **PlayStation Vita**.
 Built with the [NESRecomp](https://github.com/mstan/nesrecomp) framework.
 
 ## PlayStation Vita Port (v1.00)
@@ -29,7 +29,7 @@ cd MM3RecompVita
 
 1. `tools/build-vita.sh` automatically applies the Vita submodule patches in `vita/patches/`, compiles the VPK with original open-source LiveArea artwork, and outputs `build-vita/MM3RecompVita.vpk` (with **no ROM bundled inside**).
 2. Install `build-vita/MM3RecompVita.vpk` on your PS Vita via **VitaShell**.
-3. Copy your `.nes` ROM (any filename ending in `.nes`) to `ux0:/data/MegaMan3Recomp/` (or `ux0:/data/MegaMan3Recomp/roms/`).
+3. Copy your `.nes` ROM (any filename ending in `.nes`) to `ux0:/data/MM3RecompVita/` (or `ux0:/data/MM3RecompVita/roms/`).
 4. Launch **MM3 Recomp** from the LiveArea.
 
 ### Default Vita Controls
@@ -45,7 +45,7 @@ cd MM3RecompVita
 
 ### Features on Vita
 - **16:9 Widescreen** (adaptive Fit), **Remove sprite flicker**, and **Reduce slowdown** enabled by default
-- **Proto Man**, **MM4 Charged Mega Buster** (with optional donor ROM), and **Save States** (`ux0:/data/MegaMan3Recomp/saves/`)
+- **Save States** (`ux0:/data/MM3RecompVita/saves/`), **Quick weapon switching** (L/R), and optional mods
 - Full Dear ImGui in-game menu with PlayStation button glyphs and live remapping (online netplay disabled by default on Vita)
 
 > **Status: v0.2.0 cycle build.** The cycle build has targeted character, co-op, weapon, native menu, adaptive Fit and rollback checks. All 18 stages have bounded location and real boss-clear smoke coverage through the native ending. These checks use disclosed position, equipment, HP and phase assistance; they do not establish complete normal-route playthroughs. The release also passed a Linux/GCC build, native/interpreter checks and current-build state continuation.
@@ -166,7 +166,7 @@ release.
 ## Quick Start
 
 1. Download the latest release from [Releases](../../releases)
-2. Extract and run `MegaMan3Recomp.exe`
+2. Extract and run `MM3RecompVita.exe`
 3. Select your `.nes` ROM when prompted — the path is saved for future launches
 
 ## Controls
@@ -190,8 +190,8 @@ release.
 Requires CMake 3.20+ and a C/C++ compiler (MinGW-w64 GCC on Windows).
 
 ```bash
-git clone --recursive https://github.com/mstan/Megaman3NESRecomp
-cd Megaman3NESRecomp
+git clone --recursive https://github.com/martinmagic/MM3RecompVita.git
+cd MM3RecompVita
 cmake -S . -B build -G Ninja -DNESRECOMP_ROM="/path/to/rom.nes"
 cmake --build build
 ```
