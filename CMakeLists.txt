@@ -20,13 +20,18 @@ if(NOT EXISTS "${NESRECOMP_ROM}")
 endif()
 find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 set(_proto_assets "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/packages/mega-man-3-usa.character.protoman/1.0.0/assets")
-file(READ "${_proto_assets}/protoman.png" MM3_PROTO_PNG_BYTES HEX)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1,\n" MM3_PROTO_PNG_BYTES "${MM3_PROTO_PNG_BYTES}")
-file(READ "${_proto_assets}/jump-open.png" MM3_PROTO_JUMP_PNG_BYTES HEX)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1,\n" MM3_PROTO_JUMP_PNG_BYTES "${MM3_PROTO_JUMP_PNG_BYTES}")
+if(EXISTS "${_proto_assets}/protoman.png" AND EXISTS "${_proto_assets}/jump-open.png")
+    file(READ "${_proto_assets}/protoman.png" MM3_PROTO_PNG_BYTES HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1,\n" MM3_PROTO_PNG_BYTES "${MM3_PROTO_PNG_BYTES}")
+    file(READ "${_proto_assets}/jump-open.png" MM3_PROTO_JUMP_PNG_BYTES HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1,\n" MM3_PROTO_JUMP_PNG_BYTES "${MM3_PROTO_JUMP_PNG_BYTES}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${_proto_assets}/protoman.png" "${_proto_assets}/jump-open.png")
+else()
+    set(MM3_PROTO_PNG_BYTES "0")
+    set(MM3_PROTO_JUMP_PNG_BYTES "0")
+endif()
 configure_file(mm3_proto_sheet.h.in "${CMAKE_CURRENT_BINARY_DIR}/mm3_proto_sheet.h" @ONLY)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${_proto_assets}/protoman.png" "${_proto_assets}/jump-open.png")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${NESRECOMP_ROOT}/tools/verify_usa_rom.py"
     --rom "${NESRECOMP_ROM}" --crc 603AAA57 --mapper 4 --title "Mega Man III"
     RESULT_VARIABLE _usa_rom_result)
@@ -36,10 +41,6 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${NESRECOMP_ROOT}/tools/verify_usa_rom.py" "${NESRECOMP_ROM}")
 include("${NESRECOMP_ROOT}/runner/cyc/project.cmake")
-set(_mm3_boxart_arg "")
-if(NOT VITA)
-    set(_mm3_boxart_arg BOXART "${CMAKE_CURRENT_SOURCE_DIR}/boxart.tga")
-endif()
 nesrecomp_add_cycle_game(MegaMan3Recomp
     ROM "${NESRECOMP_ROM}"
     GAME_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/game.toml"
@@ -52,7 +53,6 @@ nesrecomp_add_cycle_game(MegaMan3Recomp
         "${CMAKE_CURRENT_SOURCE_DIR}/mm3_charge.c" "${CMAKE_CURRENT_SOURCE_DIR}/mm3_coop.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mm3_coop_menu.c" "${CMAKE_CURRENT_SOURCE_DIR}/mm3_world.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mm3_net.c"
-    ${_mm3_boxart_arg}
     WIDESCREEN)
 # Shared Mega Man content: the Proto Man atlas and the Mega Man 4 backports.
 include("${NESRECOMP_ROOT}/content/megaman/megaman.cmake")
