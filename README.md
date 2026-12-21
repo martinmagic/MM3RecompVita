@@ -17,7 +17,7 @@ Built with the [NESRecomp](https://github.com/mstan/nesrecomp) framework.
 A full native PlayStation Vita port (Title ID `MM3R00001`) running at **60 FPS** with 3-core parallelization (Core 0: 6502 CPU, Cores 1 & 2: async PPU tile fetching/rasterization, widescreen compositing, NEON RGB565 texture upload, and audio mixing/resampling).
 
 ### Building & Installing on PS Vita
-This repository contains source code only (no ROMs or copyrighted game assets). Supply your own legally obtained North American **Mega Man 3 (USA)** `.nes` ROM (CRC32 `603AAA57`, Mapper 4) at build time to produce a self-contained VPK with the ROM data already bundled inside:
+This repository is **source-only** (no prebuilt VPK releases, ROMs, or copyrighted game assets are distributed). Build your own VPK locally using your legally obtained North American **Mega Man 3 (USA)** `.nes` ROM (CRC32 `603AAA57`, Mapper 4):
 
 Requires [VitaSDK](https://vitasdk.org/) installed (default `/usr/local/vitasdk`) and Python 3 + Pillow:
 
@@ -27,9 +27,10 @@ cd Megaman3nesrecompvita
 ./tools/build-vita.sh "/path/to/Mega Man 3 (USA).nes"
 ```
 
-1. `tools/build-vita.sh` automatically applies the Vita submodule patches in `vita/patches/`, recompiles your ROM, generates original open-source LiveArea art, and bundles your ROM data into `build-vita/MM3RecompVita.vpk`.
-2. Transfer `build-vita/MM3RecompVita.vpk` to your PS Vita, install it via **VitaShell**, and launch **MM3 Recomp** from the LiveArea — no separate ROM copy step on the Vita is needed.
-3. *(Optional)* Pass `--no-bundle-rom` if you prefer a ROM-less VPK that loads any `.nes` file placed in `ux0:/data/MegaMan3Recomp/` instead.
+1. `tools/build-vita.sh` automatically applies the Vita submodule patches in `vita/patches/`, compiles the VPK with original open-source LiveArea artwork, and outputs `build-vita/MM3RecompVita.vpk` (with **no ROM bundled inside**).
+2. Install `build-vita/MM3RecompVita.vpk` on your PS Vita via **VitaShell**.
+3. Copy your Mega Man 3 (USA) `.nes` ROM (any filename ending in `.nes`) to `ux0:/data/MegaMan3Recomp/` (or `ux0:/data/MegaMan3Recomp/roms/`).
+4. Launch **MM3 Recomp** from the LiveArea.
 
 ### Default Vita Controls
 | Input | Action |
