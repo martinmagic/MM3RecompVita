@@ -1,50 +1,36 @@
 #!/usr/bin/env bash
-# Build MM3RecompVita for PlayStation Vita (.vpk) using VitaSDK.
+# Build MM3RecompVita for PlayStation Vita (.vpk) using VitaSDK (60 FPS Release build).
 #
 # Usage:
-#   ./tools/build-vita.sh /path/to/rom.nes [--bundle-rom] [--build-dir DIR]
+#   ./tools/build-vita.sh /path/to/rom.nes
 #
 # Output:
-#   <build-dir>/MM3RecompVita.vpk
+#   build-vita/MM3RecompVita.vpk
 #
-# Runtime ROM installation on PS Vita (unless --bundle-rom is passed):
+# Runtime ROM installation on PS Vita:
 #   Copy your .nes ROM (CRC32 603AAA57, Mapper 4) to:
 #     ux0:/data/MM3RecompVita/
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 VITASDK="${VITASDK:-/usr/local/vitasdk}"
-ROM_PATH=""
-BUNDLE_ROM="OFF"
 BUILD_DIR="$REPO/build-vita"
 HOST_BUILD_DIR="$REPO/build-vita-host"
-BUILD_TYPE="Release"
-BUILD_PROFILE="release"
 
 usage() {
-    echo "Usage: $0 <path-to-rom.nes> [--bundle-rom] [--quick] [--debug] [--build-dir DIR]" >&2
+    echo "Usage: $0 <path-to-rom.nes>" >&2
     exit 1
 }
 
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --bundle-rom) BUNDLE_ROM="ON"; shift ;;
-        --quick)      BUILD_PROFILE="quick"; shift ;;
-        --debug)      BUILD_TYPE="Debug"; BUILD_PROFILE="quick"; shift ;;
-        --build-dir)  BUILD_DIR="$2"; shift 2 ;;
-        -h|--help)    usage ;;
-        -*)           echo "Unknown option: $1" >&2; usage ;;
-        *)
-            if [[ -z "$ROM_PATH" ]]; then ROM_PATH="$1"; shift
-            else echo "Unexpected argument: $1" >&2; usage; fi
-            ;;
-    esac
-done
-
-if [[ -z "$ROM_PATH" ]]; then
-    echo "Error: path to a compatible .nes ROM is required." >&2
+if [[ $# -ne 1 ]]; then
+    echo "Error: provide only the path to your compatible .nes ROM (no extra options)." >&2
     usage
 fi
+if [[ "$1" == -* ]]; then
+    usage
+fi
+
+ROM_PATH="$1"
 if [[ ! -f "$ROM_PATH" ]]; then
     echo "Error: ROM file not found: $ROM_PATH" >&2
     exit 1
@@ -101,16 +87,15 @@ if [[ ! -x "$HOST_RECOMPILER" ]]; then
     exit 1
 fi
 
-echo "==> [2/3] Configuring MM3RecompVita for PS Vita ($BUILD_TYPE, profile=$BUILD_PROFILE)..."
+echo "==> [2/3] Configuring MM3RecompVita for PS Vita (60 FPS Release build)..."
 cmake -S "$REPO" -B "$BUILD_DIR" \
     -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
-    -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-    -DNESRECOMP_BUILD_PROFILE="$BUILD_PROFILE" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DNESRECOMP_BUILD_PROFILE=release \
     -DCMAKE_C_FLAGS_RELEASE="-O2 -mtune=cortex-a9 -DNDEBUG" \
     -DCMAKE_CXX_FLAGS_RELEASE="-O2 -mtune=cortex-a9 -DNDEBUG" \
     -DNESRECOMP_ROM="$ROM_PATH" \
-    -DNESRECOMP_HOST_COMPILER="$HOST_RECOMPILER" \
-    -DNESRECOMP_VITA_BUNDLE_ROM="$BUNDLE_ROM"
+    -DNESRECOMP_HOST_COMPILER="$HOST_RECOMPILER"
 
 echo "==> [3/3] Building eboot.bin and MM3RecompVita.vpk..."
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
@@ -118,9 +103,7 @@ cmake --build "$BUILD_DIR" --parallel "$JOBS"
 echo ""
 echo "Build complete!"
 echo "  VPK: $BUILD_DIR/MM3RecompVita.vpk"
-if [[ "$BUNDLE_ROM" == "OFF" ]]; then
-    echo ""
-    echo "To run on PS Vita:"
-    echo "  1. Install $BUILD_DIR/MM3RecompVita.vpk via VitaShell"
-    echo "  2. Copy your .nes ROM into ux0:/data/MM3RecompVita/"
-fi
+echo ""
+echo "To run on PS Vita:"
+echo "  1. Install $BUILD_DIR/MM3RecompVita.vpk via VitaShell"
+echo "  2. Copy your .nes ROM into ux0:/data/MM3RecompVita/"

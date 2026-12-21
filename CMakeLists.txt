@@ -11,10 +11,11 @@ endif()
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Fixed 60 FPS Release build" FORCE)
+set(NESRECOMP_BUILD_PROFILE "release" CACHE STRING "Fixed 60 FPS release profile" FORCE)
 set(NESRECOMP_GAME_VERSION "0.2.0" CACHE STRING "Game release version")
 
 set(NESRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/nesrecomp" CACHE PATH "NESRecomp engine checkout")
-option(NESRECOMP_AUTO_FETCH_SUBMODULES "Automatically fetch missing git submodules during configure" ON)
 
 # nesrecomp/ and recomp-ui/ are git submodules (see .gitmodules); the pinned
 # commit is the gitlink recorded in this repo. Clone with --recursive, or run
@@ -27,7 +28,7 @@ if(_nesrecomp_root_abs STREQUAL _default_nesrecomp_root)
     if(NOT EXISTS "${NESRECOMP_ROOT}/tools/verify_usa_rom.py"
        OR NOT EXISTS "${NESRECOMP_ROOT}/runner/cyc/project.cmake"
        OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/recomp_ui.cmake")
-        if(NESRECOMP_AUTO_FETCH_SUBMODULES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch_submodules.py")
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch_submodules.py")
             message(STATUS "Missing git submodules detected; running tools/fetch_submodules.py...")
             execute_process(
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch_submodules.py"
@@ -108,13 +109,6 @@ nesrecomp_add_cycle_game(MM3RecompVita
 include("${NESRECOMP_ROOT}/content/megaman/megaman.cmake")
 nesrecomp_megaman_content(MM3RecompVita PROTOMAN_ATLAS MM4_BACKPORTS)
 target_include_directories(MM3RecompVita PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${NESRECOMP_ROOT}/runner/src")
-# Online co-op: this title opts in to the engine's netplay (disabled by default on PS Vita).
-option(NESRECOMP_VITA_NETPLAY "Enable experimental online netplay on PS Vita" OFF)
-option(NESRECOMP_VITA_BUNDLE_ROM "Bundle NESRECOMP_ROM as app0:/rom.nes in the Vita VPK (personal builds only)" OFF)
-if(NESRECOMP_VITA_NETPLAY)
-    nesrecomp_enable_recomp_net(MM3RecompVita)
-endif()
-
 target_compile_definitions(MM3RecompVita PRIVATE CYC_VITA_DATA_DIR="ux0:/data/MM3RecompVita")
 target_link_options(MM3RecompVita PRIVATE -Wl,--gc-sections)
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
@@ -161,10 +155,6 @@ list(APPEND _vita_vpk_files
     FILE "${CMAKE_CURRENT_BINARY_DIR}/mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
          "mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
 )
-
-if(NESRECOMP_VITA_BUNDLE_ROM)
-    list(APPEND _vita_vpk_files FILE "${NESRECOMP_ROM}" "rom.nes")
-endif()
 
 vita_create_self(eboot.bin MM3RecompVita STRIPPED)
 vita_create_vpk(MM3RecompVita.vpk "MM3R00001" eboot.bin

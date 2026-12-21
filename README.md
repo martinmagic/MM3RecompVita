@@ -29,19 +29,13 @@ bash ./tools/build-vita.sh "/path/to/rom.nes"
 
 > **Note:** GitHub Release source archives do not include git submodules (`nesrecomp` and `recomp-ui`). `tools/build-vita.sh` automatically runs `tools/fetch_submodules.py` to fetch the exact pinned submodules via `git` before applying the Vita patches.
 
-### Build Options
-- `--bundle-rom` — embeds your ROM as `app0:/rom.nes` inside the VPK (personal builds only)
-- `--quick` — faster build with lighter optimization
-- `--debug` — debug build
-- `--build-dir DIR` — custom output directory (default: `build-vita`)
-
 ### What `tools/build-vita.sh` Does
 1. Fetches missing submodules if needed and applies the PS Vita patches in `vita/patches/`.
-2. Builds the host `NESRecomp` code generator (`build-vita-host/`), translates the 6502 ROM into C, generates original open-source LiveArea artwork, cross-compiles for ARM Cortex-A9 via VitaSDK, and packages **`build-vita/MM3RecompVita.vpk`** (with **no ROM bundled inside** by default).
+2. Builds the host `NESRecomp` code generator (`build-vita-host/`), translates the 6502 ROM into C, generates original open-source LiveArea artwork, cross-compiles the optimized 60 FPS Release build for ARM Cortex-A9 via VitaSDK, and packages **`build-vita/MM3RecompVita.vpk`** (with **no ROM bundled inside**).
 
 ### Installing on PS Vita
 1. Copy `build-vita/MM3RecompVita.vpk` to your PS Vita and install it via **VitaShell**.
-2. Unless you built with `--bundle-rom`, copy your `.nes` ROM (any filename ending in `.nes`) to `ux0:/data/MM3RecompVita/` (or `ux0:/data/MM3RecompVita/roms/`).
+2. Copy your `.nes` ROM (any filename ending in `.nes`) to `ux0:/data/MM3RecompVita/` (or `ux0:/data/MM3RecompVita/roms/`).
 3. Launch **MM3 Recomp** from the LiveArea.
 
 ## Default Vita Controls
@@ -65,7 +59,7 @@ bash ./tools/build-vita.sh "/path/to/rom.nes"
 - **Optional Mods** (enabled in the in-game Mods menu):
   - **Proto Man** — Select character swap, airborne front shield, double incoming damage, two uncharged shots (or visual reskin option)
   - **Charged Mega Buster** — adds verified MM4 half/full charge shots and sound effects when you supply your own local Mega Man 4 (USA) ROM in the mod's resource setting
-  - **Co-op** — optional local co-op mode (online netplay is disabled by default on Vita; pass `-DNESRECOMP_VITA_NETPLAY=ON` to enable experimentally)
+  - **Co-op** — optional local co-op mode
 
 ## Architecture
 
