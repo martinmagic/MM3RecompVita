@@ -1,4 +1,4 @@
-# Megaman3NESRecomp
+# MM3RecompVita
 
 > _This recompilation is a **byproduct of developing
 > [nesrecomp](https://github.com/mstan/nesrecomp)** — the games are the proving ground, the framework is the goal.
@@ -22,8 +22,8 @@ This repository is **source-only** (no prebuilt VPK releases, ROMs, or copyright
 Requires [VitaSDK](https://vitasdk.org/) installed (default `/usr/local/vitasdk`) and Python 3 + Pillow:
 
 ```sh
-git clone --recursive https://github.com/martinmagic/Megaman3nesrecompvita.git
-cd Megaman3nesrecompvita
+git clone --recursive https://github.com/martinmagic/MM3RecompVita.git
+cd MM3RecompVita
 ./tools/build-vita.sh "/path/to/Mega Man 3 (USA).nes"
 ```
 
