@@ -17,19 +17,19 @@ Built with the [NESRecomp](https://github.com/mstan/nesrecomp) framework.
 A full native PlayStation Vita port (Title ID `MM3R00001`) running at **60 FPS** with 3-core parallelization (Core 0: 6502 CPU, Cores 1 & 2: async PPU tile fetching/rasterization, widescreen compositing, NEON RGB565 texture upload, and audio mixing/resampling).
 
 ### Building & Installing on PS Vita
-This repository is **source-only** (no prebuilt VPK releases, ROMs, or copyrighted game assets are distributed). Build your own VPK locally using your legally obtained North American **Mega Man 3 (USA)** `.nes` ROM (CRC32 `603AAA57`, Mapper 4):
+This repository is **source-only** (no prebuilt VPK releases, ROMs, or copyrighted game assets are distributed). Build your own VPK locally using your legally obtained `.nes` ROM (CRC32 `603AAA57`, Mapper 4):
 
 Requires [VitaSDK](https://vitasdk.org/) installed (default `/usr/local/vitasdk`) and Python 3 + Pillow:
 
 ```sh
 git clone --recursive https://github.com/martinmagic/MM3RecompVita.git
 cd MM3RecompVita
-./tools/build-vita.sh "/path/to/Mega Man 3 (USA).nes"
+./tools/build-vita.sh "/path/to/rom.nes"
 ```
 
 1. `tools/build-vita.sh` automatically applies the Vita submodule patches in `vita/patches/`, compiles the VPK with original open-source LiveArea artwork, and outputs `build-vita/MM3RecompVita.vpk` (with **no ROM bundled inside**).
 2. Install `build-vita/MM3RecompVita.vpk` on your PS Vita via **VitaShell**.
-3. Copy your Mega Man 3 (USA) `.nes` ROM (any filename ending in `.nes`) to `ux0:/data/MegaMan3Recomp/` (or `ux0:/data/MegaMan3Recomp/roms/`).
+3. Copy your `.nes` ROM (any filename ending in `.nes`) to `ux0:/data/MegaMan3Recomp/` (or `ux0:/data/MegaMan3Recomp/roms/`).
 4. Launch **MM3 Recomp** from the LiveArea.
 
 ### Default Vita Controls
@@ -167,7 +167,7 @@ release.
 
 1. Download the latest release from [Releases](../../releases)
 2. Extract and run `MegaMan3Recomp.exe`
-3. Select your Mega Man 3 (USA) ROM when prompted — the path is saved for future launches
+3. Select your `.nes` ROM when prompted — the path is saved for future launches
 
 ## Controls
 
@@ -192,14 +192,14 @@ Requires CMake 3.20+ and a C/C++ compiler (MinGW-w64 GCC on Windows).
 ```bash
 git clone --recursive https://github.com/mstan/Megaman3NESRecomp
 cd Megaman3NESRecomp
-cmake -S . -B build -G Ninja -DNESRECOMP_ROM="/path/to/Mega Man 3 (USA).nes"
+cmake -S . -B build -G Ninja -DNESRECOMP_ROM="/path/to/rom.nes"
 cmake --build build
 ```
 
 The recursive clone fetches the pinned [nesrecomp](https://github.com/mstan/nesrecomp)
 and recomp-ui submodules.
 
-Place your Mega Man 3 (USA) ROM in the build directory or select it at runtime.
+Place your `.nes` ROM in the build directory or select it at runtime.
 
 ## Architecture
 
