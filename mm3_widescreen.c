@@ -840,7 +840,9 @@ static void render_world_rows(int y0, int y1, void *arg)
             int n = copy_r - copy_l;
             int nx0 = copy_l - play_x0;
             if (native) memcpy(line + copy_l, native + y * 256 + nx0, (size_t)n * sizeof(uint32_t));
+#ifdef __vita__
             else cyc_render_background_row(line + copy_l, y, nx0, n);
+#endif
             memcpy(opaque + copy_l, native_opaque + y * 256 + nx0, (size_t)n);
         }
 
@@ -945,7 +947,11 @@ static int render_world(uint32_t *out, int width, int height, int native_x0, con
     const uint8_t *native_opaque = cyc_frame_bg_opaque();
     const uint8_t *chr = NULL;
     const uint32_t *chr_off = NULL;
+#ifdef __vita__
     const bool direct_chr = cyc_render_chr_direct(&chr, &chr_off);
+#else
+    const bool direct_chr = false;
+#endif
     RenderWorldCtx rw_ctx = {
         out, native, native_opaque, chr, chr_off, &l, colors,
         width, left, right, cam, play_x0, { screens[0], screens[1] }, direct_chr
@@ -1078,6 +1084,7 @@ static int panels(uint32_t *out,int width,int height)
     } else panel_scene(out,mode==3);
     cyc_render_set_native_origin(0); return 1;
 }
+#ifdef __vita__
 typedef struct {
     uint32_t *out;
     const uint8_t *native_opaque;
@@ -1102,11 +1109,13 @@ static void pillarbox_rows(int y0, int y1, void *arg)
         if (right_n > 0) memset(op + left + 256, 0, (size_t)right_n);
     }
 }
+#endif
 
 static int compose(uint32_t *out, int width, int height, int native_x0, const uint32_t *native, void *user)
 {
     if (panels(out,width,height)) return 1;
     if (mm3_coop_enabled() || s_no_flicker || s_mode != NES_VIDEO_STOCK) {
+#ifdef __vita__
         if (!cyc_background_enabled || !cyc_background_valid) return 0;
         if (width == 256) {
             if (!cyc_render_background(out)) return 0;
@@ -1117,13 +1126,28 @@ static int compose(uint32_t *out, int width, int height, int native_x0, const ui
         }
         int left = (width - 256) / 2;
         PillarboxCtx pb = { out, cyc_frame_bg_opaque(), width, left };
-#ifdef __vita__
         cyc_vita_parallel_for(height, pillarbox_rows, &pb);
-#else
-        pillarbox_rows(0, height, &pb);
-#endif
         if (!mm3_coop_menu_active()) combined_sprites(out, width, left, s_opaque, 1);
         cyc_render_set_native_origin(left); return 1;
+#else
+        if (!cyc_render_background(s_character_picture)) return 0;
+        if (width == 256) {
+            memcpy(out,s_character_picture,sizeof s_character_picture);
+            if (!mm3_coop_menu_active()) combined_sprites(out,width,0,cyc_frame_bg_opaque(),1); return 1;
+        }
+        if (render_world(out,width,height,native_x0,s_character_picture,user)) {
+            if (!mm3_coop_menu_active()) combined_sprites(out,width,cyc_render_native_origin(width),s_opaque,1); return 1;
+        }
+        if (!mm3_coop_menu_active()) combined_sprites(s_character_picture,256,0,cyc_frame_bg_opaque(),1);
+        int left = (width - 256) / 2;
+        for (int y = 0; y < height; y++) {
+            uint32_t *row = out + y * width;
+            for (int x = 0; x < left; x++) row[x] = 0xFF000000u;
+            memcpy(row + left, s_character_picture + y * 256, 256 * sizeof *out);
+            for (int x = left + 256; x < width; x++) row[x] = 0xFF000000u;
+        }
+        cyc_render_set_native_origin(left); return 1;
+#endif
     }
     if (!native) native = cyc_frame_argb();
     int changed = mm3_proto_native_picture(s_character_picture);
