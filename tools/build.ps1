@@ -1,7 +1,13 @@
 param([string]$Rom, [string]$BuildDir='build_release', [string]$EngineRoot, [string]$RecompUi)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-if (-not $EngineRoot) { $EngineRoot=Join-Path $root 'nesrecomp' }
+if (-not $EngineRoot) {
+    $EngineRoot=Join-Path $root 'nesrecomp'
+    if (-not (Test-Path (Join-Path $EngineRoot 'tools/build_cycle_windows.ps1'))) {
+        python (Join-Path $root 'tools/fetch_submodules.py')
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+}
 if (-not $Rom) {
     $images=@(Get-ChildItem -LiteralPath $root -File | Where-Object { $_.Extension -ieq '.nes' })
     if ($images.Count -eq 1) { $Rom=$images[0].FullName }

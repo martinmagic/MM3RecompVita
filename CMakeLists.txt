@@ -6,10 +6,46 @@ set(CMAKE_CXX_STANDARD 17)
 set(NESRECOMP_GAME_VERSION "0.2.0" CACHE STRING "Game release version")
 
 set(NESRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/nesrecomp" CACHE PATH "NESRecomp engine checkout")
+option(NESRECOMP_AUTO_FETCH_SUBMODULES "Automatically fetch missing git submodules during configure" ON)
 
 # nesrecomp/ and recomp-ui/ are git submodules (see .gitmodules); the pinned
 # commit is the gitlink recorded in this repo. Clone with --recursive, or run
-# git submodule update --init --recursive, to fetch them.
+# git submodule update --init --recursive (or python3 tools/fetch_submodules.py).
+find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+
+get_filename_component(_nesrecomp_root_abs "${NESRECOMP_ROOT}" ABSOLUTE)
+get_filename_component(_default_nesrecomp_root "${CMAKE_CURRENT_SOURCE_DIR}/nesrecomp" ABSOLUTE)
+if(_nesrecomp_root_abs STREQUAL _default_nesrecomp_root)
+    if(NOT EXISTS "${NESRECOMP_ROOT}/tools/verify_usa_rom.py"
+       OR NOT EXISTS "${NESRECOMP_ROOT}/runner/cyc/project.cmake"
+       OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/recomp_ui.cmake")
+        if(NESRECOMP_AUTO_FETCH_SUBMODULES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch_submodules.py")
+            message(STATUS "Missing git submodules detected; running tools/fetch_submodules.py...")
+            execute_process(
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch_submodules.py"
+                RESULT_VARIABLE _fetch_submodules_rc)
+            if(NOT _fetch_submodules_rc EQUAL 0)
+                message(FATAL_ERROR
+                    "Required git submodules (nesrecomp, recomp-ui) are missing and could not be fetched automatically.\n"
+                    "GitHub Release source archives (zip/tar.gz) do not include git submodules.\n"
+                    "Please clone recursively instead:\n"
+                    "  git clone --recursive https://github.com/martinmagic/MM3RecompVita.git\n"
+                    "Or inside an existing git clone, run:\n"
+                    "  git submodule update --init --recursive")
+            endif()
+        endif()
+    endif()
+endif()
+
+if(NOT EXISTS "${NESRECOMP_ROOT}/tools/verify_usa_rom.py"
+   OR NOT EXISTS "${NESRECOMP_ROOT}/runner/cyc/project.cmake")
+    message(FATAL_ERROR
+        "NESRecomp engine submodule was not found at '${NESRECOMP_ROOT}'.\n"
+        "GitHub Release source archives (zip/tar.gz) do not include git submodules.\n"
+        "Clone recursively with:\n"
+        "  git clone --recursive https://github.com/martinmagic/MM3RecompVita.git\n"
+        "Or run 'git submodule update --init --recursive' (or 'python3 tools/fetch_submodules.py').")
+endif()
 
 # The cycle backend generates its C into the build directory at configure time.
 set(NESRECOMP_ROM "" CACHE FILEPATH "ROM image to recompile (not distributed)")
@@ -18,7 +54,6 @@ set(NESRECOMP_HOST_COMPILER "" CACHE FILEPATH "Optional prebuilt host NESRecomp 
 if(NOT EXISTS "${NESRECOMP_ROM}")
     message(FATAL_ERROR "Set NESRECOMP_ROM to the original ROM image for this title")
 endif()
-find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 set(_proto_assets "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded/packages/mm3-usa.character.protoman/1.0.0/assets")
 if(EXISTS "${_proto_assets}/protoman.png" AND EXISTS "${_proto_assets}/jump-open.png")
     file(READ "${_proto_assets}/protoman.png" MM3_PROTO_PNG_BYTES HEX)
@@ -34,9 +69,16 @@ endif()
 configure_file(mm3_proto_sheet.h.in "${CMAKE_CURRENT_BINARY_DIR}/mm3_proto_sheet.h" @ONLY)
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${NESRECOMP_ROOT}/tools/verify_usa_rom.py"
     --rom "${NESRECOMP_ROM}" --crc 603AAA57 --mapper 4 --title "MM3"
-    RESULT_VARIABLE _usa_rom_result)
+    RESULT_VARIABLE _usa_rom_result
+    OUTPUT_VARIABLE _usa_rom_stdout
+    ERROR_VARIABLE _usa_rom_stderr)
+if(_usa_rom_stdout)
+    string(STRIP "${_usa_rom_stdout}" _usa_rom_stdout)
+    message(STATUS "${_usa_rom_stdout}")
+endif()
 if(NOT _usa_rom_result EQUAL 0)
-    message(FATAL_ERROR "The North American ROM profile is required for this build")
+    string(STRIP "${_usa_rom_stderr}" _usa_rom_stderr)
+    message(FATAL_ERROR "The North American ROM profile is required for this build.\n${_usa_rom_stderr}")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${NESRECOMP_ROOT}/tools/verify_usa_rom.py" "${NESRECOMP_ROM}")

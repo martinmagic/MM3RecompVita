@@ -19,13 +19,15 @@ A full native PlayStation Vita port (Title ID `MM3R00001`) running at **60 FPS**
 ### Building & Installing on PS Vita
 This repository is **source-only** (no prebuilt VPK releases, ROMs, or copyrighted game assets are distributed). Build your own VPK locally using your legally obtained `.nes` ROM (CRC32 `603AAA57`, Mapper 4):
 
-Requires [VitaSDK](https://vitasdk.org/) installed (default `/usr/local/vitasdk`) and Python 3 + Pillow:
+Requires [VitaSDK](https://vitasdk.org/) installed (default `/usr/local/vitasdk`), `git`, and Python 3 + Pillow:
 
 ```sh
 git clone --recursive https://github.com/martinmagic/MM3RecompVita.git
 cd MM3RecompVita
 ./tools/build-vita.sh "/path/to/rom.nes"
 ```
+
+> **Note:** GitHub Release source archives (`.zip`/`.tar.gz`) do not include git submodules (`nesrecomp` and `recomp-ui`). Cloning with `git clone --recursive` is recommended; if building from a downloaded source archive, `./tools/build-vita.sh` (or `cmake`) will automatically fetch the pinned submodules via `git`.
 
 1. `tools/build-vita.sh` automatically applies the Vita submodule patches in `vita/patches/`, compiles the VPK with original open-source LiveArea artwork, and outputs `build-vita/MM3RecompVita.vpk` (with **no ROM bundled inside**).
 2. Install `build-vita/MM3RecompVita.vpk` on your PS Vita via **VitaShell**.
@@ -197,7 +199,7 @@ cmake --build build
 ```
 
 The recursive clone fetches the pinned [nesrecomp](https://github.com/mstan/nesrecomp)
-and recomp-ui submodules.
+and recomp-ui submodules. If you downloaded a GitHub source archive instead of cloning recursively, `cmake` will automatically run `tools/fetch_submodules.py` to fetch them (requires `git`).
 
 Place your `.nes` ROM in the build directory or select it at runtime.
 

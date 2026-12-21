@@ -73,6 +73,13 @@ apply_vita_patch() {
     git -C "$dir" apply "$patch"
 }
 
+if [[ ! -f "$REPO/nesrecomp/tools/verify_usa_rom.py" ]] \
+   || [[ ! -f "$REPO/nesrecomp/external/shared-cores/recomp-audio-core/CMakeLists.txt" ]] \
+   || [[ ! -f "$REPO/recomp-ui/recomp_ui.cmake" ]]; then
+    echo "==> Fetching missing submodules (nesrecomp, recomp-ui)..."
+    python3 "$REPO/tools/fetch_submodules.py"
+fi
+
 if [[ -d "$REPO/vita/patches" ]]; then
     echo "==> [0/3] Ensuring Vita submodule patches are applied..."
     cp -f "$REPO/vita/patches/files/nesrecomp/runner/cyc/cyc_vita.c" "$REPO/nesrecomp/runner/cyc/cyc_vita.c"

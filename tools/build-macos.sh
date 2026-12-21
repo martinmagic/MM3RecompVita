@@ -3,6 +3,9 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 NES_ENGINE="${NESRECOMP_ROOT:-$REPO/nesrecomp}"
+if [[ -z "${NESRECOMP_ROOT:-}" && ! -f "$NES_ENGINE/tools/build_cycle_macos.sh" ]]; then
+    python3 "$REPO/tools/fetch_submodules.py"
+fi
 APP_NAME="MM3RecompVita"
 CMAKE_TARGET="MM3RecompVita"
 ROM_EXTS="nes"
