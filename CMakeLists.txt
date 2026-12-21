@@ -60,7 +60,7 @@ nesrecomp_megaman_content(MegaMan3Recomp PROTOMAN_ATLAS MM4_BACKPORTS)
 target_include_directories(MegaMan3Recomp PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${NESRECOMP_ROOT}/runner/src")
 # Online co-op: this title opts in to the engine's netplay (disabled by default on PS Vita).
 option(NESRECOMP_VITA_NETPLAY "Enable experimental online netplay on PS Vita" OFF)
-option(NESRECOMP_VITA_BUNDLE_ROM "Bundle NESRECOMP_ROM as app0:/rom.nes in the Vita VPK (personal builds only)" OFF)
+option(NESRECOMP_VITA_BUNDLE_ROM "Bundle NESRECOMP_ROM as app0:/rom.nes in the Vita VPK" ON)
 if(NOT VITA OR NESRECOMP_VITA_NETPLAY)
     nesrecomp_enable_recomp_net(MegaMan3Recomp)
 endif()

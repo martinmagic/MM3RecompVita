@@ -2,33 +2,34 @@
 # Build MegaMan3Recomp for PlayStation Vita (.vpk) using VitaSDK.
 #
 # Usage:
-#   ./tools/build-vita.sh /path/to/MegaMan3_USA.nes [--bundle-rom] [--build-dir DIR]
+#   ./tools/build-vita.sh /path/to/MegaMan3_USA.nes [--no-bundle-rom] [--build-dir DIR]
 #
 # Output:
 #   <build-dir>/MM3RecompVita.vpk
 #
-# Runtime ROM installation on PS Vita (unless --bundle-rom is passed):
-#   Copy your North American Mega Man 3 .nes ROM (CRC32 603AAA57, Mapper 4) to:
-#     ux0:/data/MegaMan3Recomp/
+# By default, your ROM data is bundled as app0:/rom.nes inside the VPK so you
+# can install and play directly via VitaShell. Pass --no-bundle-rom to build a
+# VPK that loads your ROM from ux0:/data/MegaMan3Recomp/ instead.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 VITASDK="${VITASDK:-/usr/local/vitasdk}"
 ROM_PATH=""
-BUNDLE_ROM="OFF"
+BUNDLE_ROM="ON"
 BUILD_DIR="$REPO/build-vita"
 HOST_BUILD_DIR="$REPO/build-vita-host"
 BUILD_TYPE="Release"
 BUILD_PROFILE="release"
 
 usage() {
-    echo "Usage: $0 <path-to-mm3-usa.nes> [--bundle-rom] [--quick] [--debug] [--build-dir DIR]" >&2
+    echo "Usage: $0 <path-to-mm3-usa.nes> [--no-bundle-rom] [--quick] [--debug] [--build-dir DIR]" >&2
     exit 1
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --bundle-rom) BUNDLE_ROM="ON"; shift ;;
+        --bundle-rom)    BUNDLE_ROM="ON"; shift ;;
+        --no-bundle-rom) BUNDLE_ROM="OFF"; shift ;;
         --quick)      BUILD_PROFILE="quick"; shift ;;
         --debug)      BUILD_TYPE="Debug"; BUILD_PROFILE="quick"; shift ;;
         --build-dir)  BUILD_DIR="$2"; shift 2 ;;
@@ -111,7 +112,12 @@ cmake --build "$BUILD_DIR" --parallel "$JOBS"
 echo ""
 echo "Build complete!"
 echo "  VPK: $BUILD_DIR/MM3RecompVita.vpk"
-if [[ "$BUNDLE_ROM" == "OFF" ]]; then
+if [[ "$BUNDLE_ROM" == "ON" ]]; then
+    echo ""
+    echo "To run on PS Vita:"
+    echo "  Install $BUILD_DIR/MM3RecompVita.vpk via VitaShell and launch from LiveArea."
+    echo "  (Your ROM data is already bundled inside app0:/rom.nes — do not redistribute this VPK.)"
+else
     echo ""
     echo "To run on PS Vita:"
     echo "  1. Install $BUILD_DIR/MM3RecompVita.vpk via VitaShell"
